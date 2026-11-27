@@ -2,20 +2,21 @@ import { useState } from 'react';
 import { User } from '@/types/auth';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { ArrowLeft, BarChart3, Calendar, TrendingUp, FileText, Users, WalletCards, Receipt } from 'lucide-react';
+import { ArrowLeft, BarChart3, Calendar, TrendingUp, FileText, Users, WalletCards, Receipt, Ban } from 'lucide-react';
 import EnhancedReports from './EnhancedReports';
 import DailyLogReport from './DailyLogReport';
 import CategorySizeInvoiceReport from './CategorySizeInvoiceReport';
 import CustomerEngagementReport from './CustomerEngagementReport';
 import AgingOutstandingReport from './AgingOutstandingReport';
 import SalesReport from './SalesReport';
+import CancellationsReport from './CancellationsReport';
 
 interface ReportsProps {
   user: User;
   onBack: () => void;
 }
 
-type ReportType = 'main' | 'enhanced' | 'daily-log' | 'category-size' | 'customer-engagement' | 'aging-outstanding' | 'sales-report';
+type ReportType = 'main' | 'enhanced' | 'daily-log' | 'category-size' | 'customer-engagement' | 'aging-outstanding' | 'sales-report' | 'cancellations';
 
 const Reports = ({ user, onBack }: ReportsProps) => {
   const [activeReport, setActiveReport] = useState<ReportType>('main');
@@ -63,6 +64,15 @@ const Reports = ({ user, onBack }: ReportsProps) => {
       icon: Receipt,
       color: 'bg-emerald-500',
     },
+    // Agents cancel their own mistakes without approval, so head office needs
+    // somewhere to see what was cancelled and why.
+    ...(user.role === 'superuser' ? [{
+      id: 'cancellations',
+      title: 'Cancelled Bills & Orders',
+      description: 'Every invoice and sales order an agent cancelled, with the reason, who did it and how long after raising it',
+      icon: Ban,
+      color: 'bg-red-500',
+    }] : []),
   ];
 
   const renderActiveReport = () => {
@@ -79,6 +89,16 @@ const Reports = ({ user, onBack }: ReportsProps) => {
         return <AgingOutstandingReport user={user} onBack={() => setActiveReport('main')} />;
       case 'sales-report':
         return <SalesReport user={user} onBack={() => setActiveReport('main')} />;
+      case 'cancellations':
+        return (
+          <div>
+            <Button variant="ghost" className="m-4" onClick={() => setActiveReport('main')}>
+              <ArrowLeft className="h-4 w-4 mr-2" />
+              Back
+            </Button>
+            <CancellationsReport user={user} />
+          </div>
+        );
       default:
         return null;
     }

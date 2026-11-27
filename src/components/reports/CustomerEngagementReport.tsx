@@ -181,7 +181,8 @@ const CustomerEngagementReport = ({ user, onBack }: CustomerEngagementReportProp
       const invoicesData = await fetchAllSupabaseRows<any>(() => {
         let invoicesQuery = supabase
           .from('invoices')
-          .select('*');
+          .select('*')
+          .is('cancelled_at', null);
 
         if (selectedAgencyId) {
           invoicesQuery = invoicesQuery.eq('agency_id', selectedAgencyId);
@@ -200,7 +201,7 @@ const CustomerEngagementReport = ({ user, onBack }: CustomerEngagementReportProp
       const previousStart = new Date(previousEnd.getTime() - (periodEnd.getTime() - periodStart.getTime()));
 
       const previousInvoicesData = await fetchAllSupabaseRows<any>(() => {
-        let q = supabase.from('invoices').select('customer_id, total, created_at');
+        let q = supabase.from('invoices').select('customer_id, total, created_at').is('cancelled_at', null);
         if (selectedAgencyId) q = q.eq('agency_id', selectedAgencyId);
         return q
           .gte('created_at', previousStart.toISOString())
@@ -212,7 +213,7 @@ const CustomerEngagementReport = ({ user, onBack }: CustomerEngagementReportProp
       // months ago is indistinguishable from one who has never bought at all,
       // which is the difference between a win-back call and a cold prospect.
       const lifetimeInvoicesData = await fetchAllSupabaseRows<any>(() => {
-        let q = supabase.from('invoices').select('customer_id, total, created_at');
+        let q = supabase.from('invoices').select('customer_id, total, created_at').is('cancelled_at', null);
         if (selectedAgencyId) q = q.eq('agency_id', selectedAgencyId);
         return q;
       });
@@ -230,7 +231,7 @@ const CustomerEngagementReport = ({ user, onBack }: CustomerEngagementReportProp
       // Sales orders count as rep effort: the rep reached the customer even if
       // it never turned into an invoice.
       const salesOrdersData = await fetchAllSupabaseRows<any>(() => {
-        let q = supabase.from('sales_orders').select('customer_id, created_at');
+        let q = supabase.from('sales_orders').select('customer_id, created_at').is('cancelled_at', null);
         if (selectedAgencyId) q = q.eq('agency_id', selectedAgencyId);
         return q
           .gte('created_at', periodStart.toISOString())

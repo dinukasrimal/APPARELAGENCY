@@ -18,7 +18,10 @@ export interface SalesOrder {
   gpsCoordinates: {
     latitude: number;
     longitude: number;
-  };
+    /** Set when the document was cancelled; it still exists, it just doesn't count. */
+  cancelledAt?: Date;
+  cancellationReason?: string;
+};
   createdAt: Date;
   createdBy: string;
 }
@@ -51,7 +54,10 @@ export interface Invoice {
   gpsCoordinates: {
     latitude: number;
     longitude: number;
-  };
+    /** Set when the document was cancelled; it still exists, it just doesn't count. */
+  cancelledAt?: Date;
+  cancellationReason?: string;
+};
   signature?: string;
   createdAt: Date;
   createdBy: string;

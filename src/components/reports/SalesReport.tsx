@@ -81,6 +81,8 @@ const SalesReport = ({ user, onBack }: SalesReportProps) => {
         let query = supabase
           .from('invoices')
           .select('id, invoice_number, customer_id, customer_name, total, created_at, agency_id')
+          // A cancelled bill is not a sale.
+          .is('cancelled_at', null)
           .gte('created_at', from)
           .lte('created_at', to)
           .order('customer_name', { ascending: true });

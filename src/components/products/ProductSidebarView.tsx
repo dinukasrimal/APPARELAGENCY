@@ -7,6 +7,7 @@ import { clearProductVisibilityCache } from '@/utils/productVisibility';
 import ProductSidebar from './ProductSidebar';
 import ProductGrid from './ProductGrid';
 import ProductForm, { ProductFormSubmitData } from './ProductForm';
+import PriceListImportExport from './PriceListImportExport';
 
 interface ProductSidebarViewProps {
   user: User;
@@ -244,6 +245,15 @@ const ProductSidebarView = ({ user }: ProductSidebarViewProps) => {
 
   return (
     <div className="flex flex-col h-full">
+      {/* Bulk price maintenance is head office's job, so it only appears for them. */}
+      {user.role === 'superuser' && (
+        <div className="px-4 pt-4">
+          <PriceListImportExport
+            onImported={() => sidebarRef.current?.refreshProducts()}
+          />
+        </div>
+      )}
+
       <ProductSidebar
         ref={sidebarRef}
         onProductsFilter={handleProductsFilter}

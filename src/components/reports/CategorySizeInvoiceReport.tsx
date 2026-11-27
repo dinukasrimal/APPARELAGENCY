@@ -146,6 +146,7 @@ const CategorySizeInvoiceReport = ({ user, onBack }: CategorySizeInvoiceReportPr
         let invoiceQuery = supabase
           .from('invoices')
           .select('id, customer_id, created_at')
+          .is('cancelled_at', null)
           .gte('created_at', startDate)
           .lte('created_at', endDate + 'T23:59:59');
 

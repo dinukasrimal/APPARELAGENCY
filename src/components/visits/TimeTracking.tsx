@@ -1,3 +1,4 @@
+import DayEndSummaryDialog, { DaySummary } from './DayEndSummaryDialog';
 import { useState, useEffect, useRef } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { Geolocation } from '@capacitor/geolocation';
@@ -796,7 +797,13 @@ const TimeTracking = ({ user }: TimeTrackingProps) => {
     }
   };
 
-  const handleClockOut = async () => {
+  // Clocking out is gated behind the day-end summary: the agent sees what they
+  // are signing off before the day closes and cancelling stops being possible.
+  const [showDaySummary, setShowDaySummary] = useState(false);
+
+  // The summary is passed in rather than read from state: setState has not
+  // landed by the time the dialog hands control straight back here.
+  const handleClockOut = async (acknowledgedSummary?: DaySummary) => {
     if (!todayRecord) return;
 
     if (requiresOdometer) {
@@ -881,7 +888,15 @@ const TimeTracking = ({ user }: TimeTrackingProps) => {
           clock_out_time: clockOutTime.toISOString(),
           clock_out_latitude: location.latitude,
           clock_out_longitude: location.longitude,
-          total_hours: `${totalHours}:${totalMinutes.toString().padStart(2, '0')}:00`
+          total_hours: `${totalHours}:${totalMinutes.toString().padStart(2, '0')}:00`,
+          // The figures the agent confirmed on the way out, kept as the record.
+          summary_acknowledged_at: new Date().toISOString(),
+          summary_sales_order_count: acknowledgedSummary?.salesOrderCount ?? null,
+          summary_sales_order_value: acknowledgedSummary?.salesOrderValue ?? null,
+          summary_invoice_count: acknowledgedSummary?.invoiceCount ?? null,
+          summary_invoice_value: acknowledgedSummary?.invoiceValue ?? null,
+          summary_visit_count: acknowledgedSummary?.visitCount ?? null,
+          summary_cancelled_count: acknowledgedSummary?.cancelledCount ?? null,
         })
         .eq('id', todayRecord.id);
       
@@ -1206,7 +1221,7 @@ const TimeTracking = ({ user }: TimeTrackingProps) => {
                   </Button>
                 ) : user.role !== 'superuser' ? (
                   <Button 
-                    onClick={handleClockOut} 
+                    onClick={() => setShowDaySummary(true)} 
                     disabled={clockOutDisabled || odometerUploading}
                     className="group h-16 bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-700 hover:to-rose-700 text-white font-semibold rounded-2xl shadow-lg hover:shadow-xl transition-all duration-300 transform hover:scale-105 disabled:opacity-60 disabled:cursor-not-allowed"
                   >
@@ -1389,6 +1404,15 @@ const TimeTracking = ({ user }: TimeTrackingProps) => {
         onClose={() => setImageModalUrl(null)}
         imageUrl={imageModalUrl || ''}
         title={imageModalTitle}
+      />
+    <DayEndSummaryDialog
+        open={showDaySummary}
+        user={user}
+        onClose={() => setShowDaySummary(false)}
+        onAcknowledge={async (summary) => {
+          setShowDaySummary(false);
+          await handleClockOut(summary);
+        }}
       />
     </div>
   );

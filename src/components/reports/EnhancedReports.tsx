@@ -292,6 +292,7 @@ const EnhancedReports = ({ user, onBack }: EnhancedReportsProps) => {
         supabase
           .from('sales_orders')
           .select('id, customer_name, order_number, status, total, created_at, created_by, latitude, longitude')
+          .is('cancelled_at', null)
           .eq('agency_id', selectedAgency)
           .gte('created_at', startDateTime)
           .lte('created_at', endDateTime),
@@ -346,6 +347,7 @@ const EnhancedReports = ({ user, onBack }: EnhancedReportsProps) => {
         supabase
           .from('invoices')
           .select('id, invoice_number, customer_name, total, created_at, created_by, latitude, longitude')
+          .is('cancelled_at', null)
           .eq('agency_id', selectedAgency)
           .gte('created_at', startDateTime)
           .lte('created_at', endDateTime)

@@ -17,6 +17,9 @@ import { isWithinSriLanka } from '@/utils/geoBounds';
 
 interface DailyLogEntry {
   id: string;
+  /** Set when the bill or order was cancelled; the entry stays, marked. */
+  cancelledAt?: Date;
+  cancellationReason?: string;
   type: 'clock_in' | 'clock_out' | 'customer' | 'non_productive' | 'sales_order' | 'invoice' | 'collection' | 'delivery';
   name: string;
   latitude: number;
@@ -685,7 +688,7 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
       // Fetch sales orders
       let soQuery = supabase
         .from('sales_orders')
-        .select('id, customer_name, latitude, longitude, created_at, agency_id, created_by, total')
+        .select('id, customer_name, latitude, longitude, created_at, agency_id, created_by, total, cancelled_at, cancellation_reason')
         .eq('agency_id', agencyFilter)
         .gte('created_at', startDate)
         .lte('created_at', endDate)
@@ -709,10 +712,14 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
           latitude: order.latitude,
           longitude: order.longitude,
           timestamp: new Date(order.created_at),
-          details: `Sales Order: LKR ${amount.toLocaleString()}`,
+          details: order.cancelled_at
+            ? `Sales Order CANCELLED: LKR ${amount.toLocaleString()}${order.cancellation_reason ? ` — ${order.cancellation_reason}` : ''}`
+            : `Sales Order: LKR ${amount.toLocaleString()}`,
           agencyName: agency?.name || 'Unknown Agency',
           userId: order.created_by,
           userName: user?.name || 'Unknown User',
+          cancelledAt: order.cancelled_at ? new Date(order.cancelled_at) : undefined,
+          cancellationReason: order.cancellation_reason || undefined,
           amount
         });
       });
@@ -720,7 +727,7 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
       // Fetch invoices
       let invoiceQuery = supabase
         .from('invoices')
-        .select('id, customer_name, latitude, longitude, created_at, agency_id, created_by, total, sales_order_id')
+        .select('id, customer_name, latitude, longitude, created_at, agency_id, created_by, total, sales_order_id, cancelled_at, cancellation_reason')
         .eq('agency_id', agencyFilter)
         .gte('created_at', startDate)
         .lte('created_at', endDate)
@@ -744,11 +751,15 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
           latitude: invoice.latitude,
           longitude: invoice.longitude,
           timestamp: new Date(invoice.created_at),
-          details: `Invoice: LKR ${amount.toLocaleString()}`,
+          details: invoice.cancelled_at
+            ? `Invoice CANCELLED: LKR ${amount.toLocaleString()}${invoice.cancellation_reason ? ` — ${invoice.cancellation_reason}` : ''}`
+            : `Invoice: LKR ${amount.toLocaleString()}`,
           agencyName: agency?.name || 'Unknown Agency',
           userId: invoice.created_by,
           userName: user?.name || 'Unknown User',
           amount,
+          cancelledAt: invoice.cancelled_at ? new Date(invoice.cancelled_at) : undefined,
+          cancellationReason: invoice.cancellation_reason || undefined,
           salesOrderId: invoice.sales_order_id || undefined
         });
       });
@@ -1015,7 +1026,7 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
 
       let soQuery = supabase
         .from('sales_orders')
-        .select('id, customer_name, latitude, longitude, created_at, agency_id, created_by, total')
+        .select('id, customer_name, latitude, longitude, created_at, agency_id, created_by, total, cancelled_at, cancellation_reason')
         .eq('agency_id', agencyFilter)
         .gte('created_at', startDateTime)
         .lte('created_at', endDateTime)
@@ -1039,17 +1050,21 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
           latitude: order.latitude,
           longitude: order.longitude,
           timestamp: new Date(order.created_at),
-          details: `Sales Order: LKR ${amount.toLocaleString()}`,
+          details: order.cancelled_at
+            ? `Sales Order CANCELLED: LKR ${amount.toLocaleString()}${order.cancellation_reason ? ` — ${order.cancellation_reason}` : ''}`
+            : `Sales Order: LKR ${amount.toLocaleString()}`,
           agencyName: agency?.name || 'Unknown Agency',
           userId: order.created_by,
           userName: user?.name || 'Unknown User',
+          cancelledAt: order.cancelled_at ? new Date(order.cancelled_at) : undefined,
+          cancellationReason: order.cancellation_reason || undefined,
           amount
         });
       });
 
       let invoiceQuery = supabase
         .from('invoices')
-        .select('id, customer_name, latitude, longitude, created_at, agency_id, created_by, total, sales_order_id')
+        .select('id, customer_name, latitude, longitude, created_at, agency_id, created_by, total, sales_order_id, cancelled_at, cancellation_reason')
         .eq('agency_id', agencyFilter)
         .gte('created_at', startDateTime)
         .lte('created_at', endDateTime)
@@ -1073,11 +1088,15 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
           latitude: invoice.latitude,
           longitude: invoice.longitude,
           timestamp: new Date(invoice.created_at),
-          details: `Invoice: LKR ${amount.toLocaleString()}`,
+          details: invoice.cancelled_at
+            ? `Invoice CANCELLED: LKR ${amount.toLocaleString()}${invoice.cancellation_reason ? ` — ${invoice.cancellation_reason}` : ''}`
+            : `Invoice: LKR ${amount.toLocaleString()}`,
           agencyName: agency?.name || 'Unknown Agency',
           userId: invoice.created_by,
           userName: user?.name || 'Unknown User',
           amount,
+          cancelledAt: invoice.cancelled_at ? new Date(invoice.cancelled_at) : undefined,
+          cancellationReason: invoice.cancellation_reason || undefined,
           salesOrderId: invoice.sales_order_id || undefined
         });
       });

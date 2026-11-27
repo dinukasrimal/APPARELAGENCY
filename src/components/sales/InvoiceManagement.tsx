@@ -5,10 +5,12 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { useDocumentCancellation } from '@/hooks/useDocumentCancellation';
+import CancelDocumentDialog from './CancelDocumentDialog';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { Search, Eye, Printer, FileText, Truck, CheckCircle, Signature, MapPin, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Search, Eye, Printer, FileText, Truck, CheckCircle, Signature, MapPin, ChevronLeft, ChevronRight, X } from 'lucide-react';
 import InvoiceDetails from './InvoiceDetails';
 import PrintableInvoice from './PrintableInvoice';
 import { useToast } from '@/hooks/use-toast';
@@ -48,6 +50,8 @@ const InvoiceManagement = ({
   const setSearchTerm = onSearchChange ?? setLocalSearch;
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
   const [showPrintView, setShowPrintView] = useState(false);
+  const { cancel, canCancel } = useDocumentCancellation(user);
+  const [cancellingInvoice, setCancellingInvoice] = useState<Invoice | null>(null);
   const [markingForDelivery, setMarkingForDelivery] = useState<string | null>(null);
   const [showSignatureModal, setShowSignatureModal] = useState(false);
   const [currentInvoiceId, setCurrentInvoiceId] = useState<string | null>(null);
@@ -367,6 +371,9 @@ const InvoiceManagement = ({
                       </h3>
                       <div className="flex items-center gap-2 flex-wrap">
                         <Badge variant="default" className="text-xs">Invoice</Badge>
+                        {invoice.cancelledAt && (
+                          <Badge variant="destructive" className="text-xs">Cancelled</Badge>
+                        )}
                         {invoice.salesOrderId && (
                           <Badge variant="outline" className="text-xs">
                             Order: {invoice.salesOrderId.substring(0, 8)}...
@@ -379,7 +386,12 @@ const InvoiceManagement = ({
                   
                   <div className="flex flex-col md:flex-row md:items-center gap-2 md:gap-4">
                     <div className="text-right">
-                      <p className="text-lg md:text-xl font-bold">LKR {invoice.total.toLocaleString()}</p>
+                      <p className={`text-lg md:text-xl font-bold ${invoice.cancelledAt ? 'text-gray-400 line-through' : ''}`}>
+                        LKR {invoice.total.toLocaleString()}
+                      </p>
+                      {invoice.cancelledAt && invoice.cancellationReason && (
+                        <p className="text-xs text-red-600">Cancelled: {invoice.cancellationReason}</p>
+                      )}
                       <p className="text-xs md:text-sm text-gray-500">
                         {invoice.createdAt.toLocaleDateString()}
                       </p>
@@ -403,6 +415,17 @@ const InvoiceManagement = ({
                         <Printer className="h-3 w-3 md:h-4 md:w-4 mr-1" />
                         Print
                       </Button>
+                      {canCancel({ createdAt: invoice.createdAt, createdBy: invoice.createdBy, cancelledAt: invoice.cancelledAt }) && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="text-red-600 border-red-600 hover:bg-red-50 text-xs h-7 md:h-8"
+                          onClick={() => setCancellingInvoice(invoice)}
+                        >
+                          <X className="h-3 w-3 md:h-4 md:w-4 mr-1" />
+                          Cancel
+                        </Button>
+                      )}
                       {(() => {
                         const existingDelivery = getDeliveryForInvoice(invoice.id);
                         if (existingDelivery && existingDelivery.status === 'delivered') {
@@ -532,6 +555,18 @@ const InvoiceManagement = ({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+    <CancelDocumentDialog
+        open={!!cancellingInvoice}
+        kind="invoice"
+        reference={`Invoice #${cancellingInvoice?.invoiceNumber ?? ''}`}
+        amount={cancellingInvoice?.total ?? 0}
+        onClose={() => setCancellingInvoice(null)}
+        onConfirm={async (reason) => {
+          if (!cancellingInvoice) return;
+          const ok = await cancel('invoices', cancellingInvoice.id, reason);
+          if (ok) onRefresh?.();
+        }}
+      />
     </div>
   );
 };

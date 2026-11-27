@@ -63,6 +63,7 @@ const DashboardStats = ({ user }: DashboardStatsProps) => {
       let query = supabase
         .from('invoices')
         .select('customer_id, customer_name')
+        .is('cancelled_at', null)
         .gte('created_at', activeWindowStart.toISOString());
 
       if (agencyId) {

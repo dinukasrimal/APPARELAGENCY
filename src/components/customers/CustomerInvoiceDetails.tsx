@@ -45,6 +45,8 @@ const CustomerInvoiceDetails = ({ user, customer, onBack }: CustomerInvoiceDetai
         supabase
           .from('invoices')
           .select('*')
+          // A cancelled bill is not part of what this customer owes.
+          .is('cancelled_at', null)
           .eq('customer_id', customer.id)
           .order('created_at', { ascending: false }),
         supabase

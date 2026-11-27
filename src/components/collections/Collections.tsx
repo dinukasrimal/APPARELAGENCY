@@ -85,7 +85,8 @@ const Collections = ({ user }: CollectionsProps) => {
         return query;
       };
 
-      let invoicesQuery = supabase.from('invoices').select('*');
+      // Cancelled bills are not collectable and must not show as outstanding.
+      let invoicesQuery = supabase.from('invoices').select('*').is('cancelled_at', null);
       if (selectedAgencyId) invoicesQuery = invoicesQuery.eq('agency_id', selectedAgencyId);
 
       let collectionsQuery = supabase.from('collections').select(`

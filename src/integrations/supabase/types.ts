@@ -2825,6 +2825,7 @@ export type Database = {
           id: string
           image: string | null
           is_active: boolean
+          is_machine: boolean
           name: string
           selling_price: number
           sizes: string[] | null
@@ -2839,6 +2840,7 @@ export type Database = {
           id?: string
           image?: string | null
           is_active?: boolean
+          is_machine?: boolean
           name: string
           selling_price?: number
           sizes?: string[] | null
@@ -2853,6 +2855,7 @@ export type Database = {
           id?: string
           image?: string | null
           is_active?: boolean
+          is_machine?: boolean
           name?: string
           selling_price?: number
           sizes?: string[] | null

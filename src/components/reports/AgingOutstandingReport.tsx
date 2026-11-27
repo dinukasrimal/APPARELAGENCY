@@ -142,6 +142,8 @@ const AgingOutstandingReport = ({ user, onBack }: AgingOutstandingReportProps) =
         let q = supabase
           .from('invoices')
           .select('id, invoice_number, customer_id, customer_name, agency_id, total, created_at')
+          // Nobody owes anything on a cancelled bill.
+          .is('cancelled_at', null)
           .lte('created_at', asOfEnd);
         if (!isAll) q = q.eq('agency_id', selectedAgency);
         return q;

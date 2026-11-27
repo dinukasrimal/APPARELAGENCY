@@ -1,3 +1,5 @@
+import { useDocumentCancellation } from '@/hooks/useDocumentCancellation';
+import CancelDocumentDialog from './CancelDocumentDialog';
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { User } from '@/types/auth';
 import { Customer } from '@/types/customer';
@@ -74,6 +76,11 @@ const _salesCache: Record<string, {
 }> = {};
 
 const SalesOrders = ({ user }: SalesOrdersProps) => {
+  // Cancelling a bill or an order: allowed on the day, until clock-out.
+  const { cancel, canCancel, cancelBlockedReason } = useDocumentCancellation(user);
+  const [cancelling, setCancelling] = useState<
+    { kind: 'invoice' | 'sales order'; table: 'invoices' | 'sales_orders'; id: string; reference: string; amount: number } | null
+  >(null);
   const [orders, setOrders] = useState<SalesOrder[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [returns, setReturns] = useState<Return[]>([]);
@@ -137,7 +144,8 @@ const SalesOrders = ({ user }: SalesOrdersProps) => {
           id, customer_id, customer_name, agency_id, subtotal, 
           discount_percentage, discount_amount, total, total_invoiced,
           status, requires_approval, approved_by, approved_at,
-          latitude, longitude, order_number, created_at, created_by
+          latitude, longitude, order_number, created_at, created_by,
+          cancelled_at, cancelled_by, cancellation_reason
         `);
       
       if (user.role === 'agent') {
@@ -234,17 +242,41 @@ const SalesOrders = ({ user }: SalesOrdersProps) => {
         total: number;
       }> = [];
 
-      const [itemsResult, returnItemsResult] = await Promise.all([
-        orderIds.length > 0
-          ? supabase.from('sales_order_items').select('id, sales_order_id, product_id, product_name, color, size, quantity, unit_price, total').in('sales_order_id', orderIds)
-          : Promise.resolve({ data: [] as any[], error: null }),
-        returnIds0.length > 0
-          ? supabase.from('return_items').select('id, return_id, invoice_item_id, product_id, product_name, color, size, quantity_returned, original_quantity, unit_price, total, reason').in('return_id', returnIds0)
-          : Promise.resolve({ data: [] as any[], error: null }),
+      // Chunked, and each chunk paged.
+      //
+      // Two separate limits bite here, and the largest agency hits both. An
+      // `.in()` list is sent in the URL with every id quoted, so ~560 ids is
+      // enough for the gateway to reject the whole request as Bad Request —
+      // which is what stopped this screen loading for the one agency with 627
+      // orders. And a single response is capped at 1000 rows, which silently
+      // dropped most items for every agency with more than that.
+      const [itemChunks, returnItemChunks] = await Promise.all([
+        Promise.all(
+          chunkArray(orderIds, 200).map((chunk) =>
+            fetchAllSupabaseRows<any>(() =>
+              supabase
+                .from('sales_order_items')
+                .select('id, sales_order_id, product_id, product_name, color, size, quantity, unit_price, total')
+                .in('sales_order_id', chunk)
+                .order('id')
+            )
+          )
+        ),
+        Promise.all(
+          chunkArray(returnIds0, 200).map((chunk) =>
+            fetchAllSupabaseRows<any>(() =>
+              supabase
+                .from('return_items')
+                .select('id, return_id, invoice_item_id, product_id, product_name, color, size, quantity_returned, original_quantity, unit_price, total, reason')
+                .in('return_id', chunk)
+                .order('id')
+            )
+          )
+        ),
       ]);
 
-      if (itemsResult.error) throw itemsResult.error;
-      itemsData = itemsResult.data || [];
+      const returnItemsResult = { data: returnItemChunks.flat(), error: null };
+      itemsData = itemChunks.flat();
       console.timeEnd('[Sales] round-trip-2: order-items+return-items');
 
       console.time('[Sales] JS transform + DFS');
@@ -275,6 +307,8 @@ const SalesOrders = ({ user }: SalesOrdersProps) => {
           discountAmount: Number(order.discount_amount),
           total: Number(order.total),
           totalInvoiced: Number(order.total_invoiced || 0),
+          cancelledAt: order.cancelled_at ? new Date(order.cancelled_at) : undefined,
+          cancellationReason: order.cancellation_reason || undefined,
           status: order.status,
           requiresApproval: order.requires_approval,
           approvedBy: order.approved_by,
@@ -399,9 +433,12 @@ const SalesOrders = ({ user }: SalesOrdersProps) => {
 
     } catch (error) {
       console.error('Error fetching data:', error);
+      const detail = error instanceof Error
+        ? error.message
+        : (error as { message?: string } | null)?.message;
       toast({
         title: "Error",
-        description: "Failed to load data",
+        description: detail ? `Failed to load data: ${detail}` : "Failed to load data",
         variant: "destructive",
       });
     } finally {
@@ -420,7 +457,8 @@ const SalesOrders = ({ user }: SalesOrdersProps) => {
         .select(`
           id, invoice_number, sales_order_id, customer_id, customer_name, agency_id,
           subtotal, discount_amount, total, latitude, longitude,
-          signature, created_at, created_by
+          signature, created_at, created_by,
+          cancelled_at, cancelled_by, cancellation_reason
         `, { count: 'exact' });
       if (user.role === 'agent') {
         invoicesQuery = invoicesQuery.eq('created_by', user.id);
@@ -515,7 +553,8 @@ const SalesOrders = ({ user }: SalesOrdersProps) => {
           const invoiceItems = invoiceItemsData.filter((item: any) => item.invoice_id === invoice.id);
           const agency = agenciesData.find((ag: any) => ag.id === invoice.agency_id);
           const allocated = allocationTotals[invoice.id] || 0;
-          const outstanding = Math.max(
+          // A cancelled bill owes nothing, whatever was allocated against it.
+          const outstanding = invoice.cancelled_at ? 0 : Math.max(
             0,
             Number(invoice.total) - allocated - (creditByInvoice[invoice.id] || 0)
           );
@@ -541,6 +580,8 @@ const SalesOrders = ({ user }: SalesOrdersProps) => {
             discountAmount: Number(invoice.discount_amount),
             total: Number(invoice.total),
             outstandingAmount: outstanding,
+            cancelledAt: invoice.cancelled_at ? new Date(invoice.cancelled_at) : undefined,
+            cancellationReason: invoice.cancellation_reason || undefined,
             gpsCoordinates: { latitude: invoice.latitude || 0, longitude: invoice.longitude || 0 },
             signature: invoice.signature,
             createdAt: new Date(invoice.created_at),
@@ -1223,6 +1264,9 @@ const SalesOrders = ({ user }: SalesOrdersProps) => {
                           {order.requiresApproval && order.status === 'pending' && (
                             <Badge variant="destructive" className="text-xs">Requires Approval</Badge>
                           )}
+                          {order.cancelledAt && (
+                            <Badge variant="destructive" className="text-xs">Cancelled</Badge>
+                          )}
                         </div>
                         <p className="text-sm text-gray-600">Order #{order.orderNumber}</p>
                         <div className="text-sm text-gray-500">
@@ -1232,7 +1276,12 @@ const SalesOrders = ({ user }: SalesOrdersProps) => {
                       
                       <div className="flex items-center justify-between gap-4">
                         <div>
-                          <p className="text-xl font-bold text-gray-900">LKR {order.total.toLocaleString()}</p>
+                          <p className={`text-xl font-bold ${order.cancelledAt ? 'text-gray-400 line-through' : 'text-gray-900'}`}>
+                            LKR {order.total.toLocaleString()}
+                          </p>
+                          {order.cancelledAt && order.cancellationReason && (
+                            <p className="text-xs text-red-600">Cancelled: {order.cancellationReason}</p>
+                          )}
                           {order.discountPercentage > 0 && (
                             <p className="text-sm text-gray-500 line-through">
                               LKR {order.subtotal.toLocaleString()}
@@ -1284,6 +1333,21 @@ const SalesOrders = ({ user }: SalesOrdersProps) => {
                               Close
                             </Button>
                           )}
+
+                          {canCancel({ createdAt: order.createdAt, createdBy: order.createdBy, cancelledAt: order.cancelledAt }) && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="text-red-600 border-red-600 hover:bg-red-50 text-xs h-7 md:h-8"
+                              onClick={() => setCancelling({
+                                kind: 'sales order', table: 'sales_orders', id: order.id,
+                                reference: `Order #${order.orderNumber}`, amount: order.total,
+                              })}
+                            >
+                              <X className="h-3 w-3 md:h-4 md:w-4 mr-1" />
+                              Cancel
+                            </Button>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -1322,6 +1386,18 @@ const SalesOrders = ({ user }: SalesOrdersProps) => {
         </TabsContent>
       </Tabs>
       </div>
+    <CancelDocumentDialog
+        open={!!cancelling}
+        kind={cancelling?.kind ?? 'invoice'}
+        reference={cancelling?.reference ?? ''}
+        amount={cancelling?.amount ?? 0}
+        onClose={() => setCancelling(null)}
+        onConfirm={async (reason) => {
+          if (!cancelling) return;
+          const ok = await cancel(cancelling.table, cancelling.id, reason);
+          if (ok) await fetchData();
+        }}
+      />
     </div>
   );
 };
