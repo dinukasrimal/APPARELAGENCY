@@ -5,6 +5,8 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
+import NoPayDayControl from './NoPayDayControl';
+import { useAccess } from '@/hooks/useAccess';
 import { Calendar as CalendarIcon, Clock, MapPin, Users, ShoppingCart, Receipt, AlertTriangle, Download, ChevronLeft, ChevronRight, DollarSign, Image as ImageIcon, ArrowLeft, Truck, Trash2 } from 'lucide-react';
 import { Calendar } from '@/components/ui/calendar';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
@@ -73,8 +75,9 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
   const [selectedMonth, setSelectedMonth] = useState<Date>(new Date());
   const [startDate, setStartDate] = useState(new Date().toISOString().split('T')[0]);
   const [endDate, setEndDate] = useState(new Date().toISOString().split('T')[0]);
-  const [selectedAgency, setSelectedAgency] = useState<string>(user.role === 'superuser' ? '' : user.agencyId || '');
-  const [selectedUser, setSelectedUser] = useState<string>(user.role === 'superuser' ? 'all' : user.id);
+  const picksAgencyAndUser = user.role === 'superuser' || user.role === 'area_manager';
+  const [selectedAgency, setSelectedAgency] = useState<string>(picksAgencyAndUser ? '' : user.agencyId || '');
+  const [selectedUser, setSelectedUser] = useState<string>(picksAgencyAndUser ? 'all' : user.id);
   const [logEntries, setLogEntries] = useState<DailyLogEntry[]>([]);
   const [datesWithLogs, setDatesWithLogs] = useState<Set<string>>(new Set());
   const [daysWorked, setDaysWorked] = useState<number>(0);
@@ -89,8 +92,10 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
   const [isDeleting, setIsDeleting] = useState(false);
   const { toast } = useToast();
 
-  // Only a superuser with access to all agencies may delete activities.
-  const canDelete = user.role === 'superuser';
+  // Deleting an activity is now a permission head office grants, rather than
+  // a hard-coded role check — the example they asked to control first.
+  const access = useAccess(user);
+  const canDelete = access.can('activity_log.delete_entry');
 
   // Re-run the current view's fetch after a delete.
   const refetchCurrent = () => {
@@ -1341,7 +1346,7 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
               </>
             )}
 
-            {user.role === 'superuser' && (
+            {picksAgencyAndUser && (
               <div>
                 <label className="block text-sm font-medium mb-2">Agency</label>
                 <Select value={selectedAgency} onValueChange={setSelectedAgency}>
@@ -1359,7 +1364,7 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
               </div>
             )}
 
-            {user.role === 'superuser' && (
+            {picksAgencyAndUser && (
               <div>
                 <label className="block text-sm font-medium mb-2">User (Optional)</label>
                 <Select value={selectedUser} onValueChange={setSelectedUser}>
@@ -1583,6 +1588,33 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
             )}
           </div>
         </div>
+      )}
+
+      {/* The day's verdict. Shown when the log is focused on one agent's single
+          day, which is the only situation where "was this day worked?" has an
+          answer. */}
+      {viewMode === 'calendar' && selectedDate && selectedUser && selectedUser !== 'all' && (
+        <Card>
+          <CardContent className="flex flex-wrap items-center justify-between gap-3 p-4">
+            <div>
+              <p className="text-sm font-medium">
+                {users.find(u => u.id === selectedUser)?.name || 'This agent'} ·{' '}
+                {selectedDate.toLocaleDateString()}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {logEntries.length} {logEntries.length === 1 ? 'activity' : 'activities'} recorded
+              </p>
+            </div>
+            <NoPayDayControl
+              user={user}
+              targetUserId={selectedUser}
+              targetUserName={users.find(u => u.id === selectedUser)?.name || 'this agent'}
+              agencyId={selectedAgency}
+              date={`${selectedDate.getFullYear()}-${String(selectedDate.getMonth() + 1).padStart(2, '0')}-${String(selectedDate.getDate()).padStart(2, '0')}`}
+              activityCount={logEntries.length}
+            />
+          </CardContent>
+        </Card>
       )}
 
       {/* Map View with numbered markers */}

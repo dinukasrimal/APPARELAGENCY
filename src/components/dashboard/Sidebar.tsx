@@ -44,23 +44,23 @@ type ActiveModule = 'dashboard' | 'customers' | 'products' | 'sales' | 'purchase
 
 const Sidebar = ({ user, activeModule, onModuleChange, isOpen, onToggle }: SidebarProps) => {
   const { agency } = useAgency(user.agencyId);
-  const { features } = useAgencyFeatureAccess(user.role === 'superuser' ? null : user.agencyId);
+  const { features } = useAgencyFeatureAccess(user.role === 'superuser' || user.role === 'area_manager' ? null : user.agencyId);
   
   const sidebarItems = [
-    { id: 'dashboard', label: 'Dashboard', icon: BarChart3, roles: ['agency', 'superuser', 'agent'] },
-    { id: 'customers', label: 'Customers', icon: Users, roles: ['agency', 'superuser', 'agent'] },
-    { id: 'assets', label: 'Assets', icon: Image, roles: ['agency', 'superuser', 'agent'] },
-    { id: 'products', label: 'Products', icon: Package, roles: ['agency', 'superuser', 'agent'] },
-    { id: 'time-tracking', label: 'Time Tracking', icon: Clock, roles: ['agency', 'agent', 'superuser'] },
-    { id: 'fuel-expenses', label: 'Fuel & Expenses', icon: Droplet, roles: ['agency', 'agent', 'superuser'] },
-    { id: 'non-productive-visits', label: 'Non-Productive Visits', icon: AlertTriangle, roles: ['agency', 'agent', 'superuser'] },
-    { id: 'sales', label: 'Sales', icon: ShoppingCart, roles: ['agency', 'superuser', 'agent'] },
-    { id: 'collections', label: 'Collections', icon: DollarSign, roles: ['agency', 'superuser', 'agent'] },
-    { id: 'return-cheques', label: 'Return Cheques Lodge', icon: FileX, roles: ['agency', 'superuser', 'agent'] },
-    { id: 'company-returns', label: 'Company Returns', icon: RotateCcw, roles: ['agency', 'superuser', 'agent'] },
-    { id: 'purchase', label: 'Purchase', icon: Truck, roles: ['agency', 'superuser', 'agent'] },
-    { id: 'inventory', label: 'Inventory', icon: Warehouse, roles: ['agency', 'superuser', 'agent'] },
-    { id: 'targets', label: 'Targets', icon: Target, roles: ['agency', 'superuser'] },
+    { id: 'dashboard', label: 'Dashboard', icon: BarChart3, roles: ['agency', 'superuser', 'agent', 'area_manager'] },
+    { id: 'customers', label: 'Customers', icon: Users, roles: ['agency', 'superuser', 'agent', 'area_manager'] },
+    { id: 'assets', label: 'Assets', icon: Image, roles: ['agency', 'superuser', 'agent', 'area_manager'] },
+    { id: 'products', label: 'Products', icon: Package, roles: ['agency', 'superuser', 'agent', 'area_manager'] },
+    { id: 'time-tracking', label: 'Time Tracking', icon: Clock, roles: ['agency', 'agent', 'superuser', 'area_manager'] },
+    { id: 'fuel-expenses', label: 'Fuel & Expenses', icon: Droplet, roles: ['agency', 'agent', 'superuser', 'area_manager'] },
+    { id: 'non-productive-visits', label: 'Non-Productive Visits', icon: AlertTriangle, roles: ['agency', 'agent', 'superuser', 'area_manager'] },
+    { id: 'sales', label: 'Sales', icon: ShoppingCart, roles: ['agency', 'superuser', 'agent', 'area_manager'] },
+    { id: 'collections', label: 'Collections', icon: DollarSign, roles: ['agency', 'superuser', 'agent', 'area_manager'] },
+    { id: 'return-cheques', label: 'Return Cheques Lodge', icon: FileX, roles: ['agency', 'superuser', 'agent', 'area_manager'] },
+    { id: 'company-returns', label: 'Company Returns', icon: RotateCcw, roles: ['agency', 'superuser', 'agent', 'area_manager'] },
+    { id: 'purchase', label: 'Purchase', icon: Truck, roles: ['agency', 'superuser', 'agent', 'area_manager'] },
+    { id: 'inventory', label: 'Inventory', icon: Warehouse, roles: ['agency', 'superuser', 'agent', 'area_manager'] },
+    { id: 'targets', label: 'Targets', icon: Target, roles: ['agency', 'superuser', 'area_manager'] },
     { id: 'user-management', label: 'User Management', icon: UserCog, roles: ['superuser'] },
     { id: 'partner-mapping', label: 'Partner Mapping', icon: Link2, roles: ['superuser'] },
     { id: 'approval-management', label: 'Order Approvals', icon: CheckSquare, roles: ['superuser'] },
@@ -72,7 +72,7 @@ const Sidebar = ({ user, activeModule, onModuleChange, isOpen, onToggle }: Sideb
       id: 'reports',
       label: 'Reports & Analytics',
       icon: BarChart,
-      roles: ['superuser', 'agency', 'agent'],
+      roles: ['superuser', 'agency', 'agent', 'area_manager'],
     },
   ];
 

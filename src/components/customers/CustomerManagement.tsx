@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { User } from '@/types/auth';
 import { Customer } from '@/types/customer';
 import { useAgencies } from '@/hooks/useAgency';
+import { useAccess } from '@/hooks/useAccess';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -25,7 +26,13 @@ const CustomerManagement = ({ user }: CustomerManagementProps) => {
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
   const [loading, setLoading] = useState(true);
-  const { agencies } = useAgencies(); // Fetch all agencies for name lookup
+  const { agencies: allAgencies } = useAgencies(); // Fetch all agencies for name lookup
+  const access = useAccess(user);
+  // The picker offers only agencies this person actually works in; an area
+  // manager choosing one they do not cover would simply get nothing back.
+  const agencies = access.isSuperuser
+    ? allAgencies
+    : allAgencies.filter(agency => access.agencyIds.includes(agency.id));
   const { toast } = useToast();
 
   // Helper function to get agency name by ID
@@ -49,8 +56,10 @@ const CustomerManagement = ({ user }: CustomerManagementProps) => {
         .select('*')
         .order('created_at', { ascending: false });
 
-      // Only filter by agency if not superuser
-      if (user.role !== 'superuser' && user.agencyId) {
+      // Head office sees every agency and an area manager sees the ones
+      // allocated to them (enforced by RLS, so no filter is needed here);
+      // everybody else is pinned to their own agency.
+      if (user.role !== 'superuser' && user.role !== 'area_manager' && user.agencyId) {
         query = query.eq('agency_id', user.agencyId);
       }
 
@@ -114,7 +123,8 @@ const CustomerManagement = ({ user }: CustomerManagementProps) => {
     try {
       console.log('Adding customer:', customerData);
       
-      const agencyId = user.role === 'superuser' && selectedAgencyFilter !== 'all'
+      const worksAcrossAgencies = user.role === 'superuser' || user.role === 'area_manager';
+      const agencyId = worksAcrossAgencies && selectedAgencyFilter !== 'all'
         ? selectedAgencyFilter
         : user.agencyId;
 
@@ -322,7 +332,7 @@ const CustomerManagement = ({ user }: CustomerManagementProps) => {
               <div>
                 <h2 className="text-3xl sm:text-4xl font-bold bg-gradient-to-r from-blue-600 to-purple-600 bg-clip-text text-transparent mb-2">Customer Management</h2>
                 <p className="text-lg text-slate-600 font-medium">
-                  {user.role === 'superuser' ? (
+                  {(user.role === 'superuser' || user.role === 'area_manager') ? (
                     <span className="flex items-center gap-2">
                       All customers across agencies 
                       <Badge className="bg-gradient-to-r from-blue-500 to-purple-500 text-white font-medium px-3 py-1 rounded-full">
@@ -362,7 +372,7 @@ const CustomerManagement = ({ user }: CustomerManagementProps) => {
             </div>
 
             {/* Agency Filter for Superuser */}
-            {user.role === 'superuser' && (
+            {(user.role === 'superuser' || user.role === 'area_manager') && (
               <div className="relative">
                 <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none z-20">
                   <Filter className="h-5 w-5 text-slate-400" />
@@ -372,7 +382,7 @@ const CustomerManagement = ({ user }: CustomerManagementProps) => {
                     <SelectValue placeholder="Filter by agency" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="all">All Agencies</SelectItem>
+                    <SelectItem value="all">{access.isAreaManager ? 'All my agencies' : 'All Agencies'}</SelectItem>
                     {agencies.map((agency) => (
                       <SelectItem key={agency.id} value={agency.id}>
                         {agency.name}
@@ -400,7 +410,7 @@ const CustomerManagement = ({ user }: CustomerManagementProps) => {
                   <CardTitle className="text-xl font-bold text-slate-800 group-hover:text-blue-700 transition-colors duration-200">
                     {customer.name}
                   </CardTitle>
-                  {user.role === 'superuser' && (
+                  {(user.role === 'superuser' || user.role === 'area_manager') && (
                     <Badge className="bg-gradient-to-r from-purple-500 to-pink-500 text-white font-medium px-3 py-1 rounded-full text-xs">
                       {getAgencyName(customer.agencyId)}
                     </Badge>

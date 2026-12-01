@@ -117,6 +117,10 @@ const SalesOrders = ({ user }: SalesOrdersProps) => {
     fetchData();
   }, [user.id, user.role, user.agencyId, selectedAgencyId]);
 
+  // Head office and area managers both work in more than one agency, so both
+  // have to say which one before the screen can show or create anything.
+  const worksAcrossAgencies = user.role === 'superuser' || user.role === 'area_manager';
+
   const fetchData = useCallback(async () => {
     const cacheKey = `${user.id}:${user.agencyId}:${selectedAgencyId}`;
     const cached = _salesCache[cacheKey];
@@ -152,7 +156,7 @@ const SalesOrders = ({ user }: SalesOrdersProps) => {
         ordersQuery = ordersQuery.eq('created_by', user.id);
       } else if (user.role === 'agency') {
         ordersQuery = ordersQuery.eq('agency_id', user.agencyId);
-      } else if (user.role === 'superuser' && selectedAgencyId) {
+      } else if (worksAcrossAgencies && selectedAgencyId) {
         ordersQuery = ordersQuery.eq('agency_id', selectedAgencyId);
       }
       
@@ -170,7 +174,7 @@ const SalesOrders = ({ user }: SalesOrdersProps) => {
           query = query.eq('created_by', user.id);
         } else if (user.role === 'agency') {
           query = query.eq('agency_id', user.agencyId);
-        } else if (user.role === 'superuser' && selectedAgencyId) {
+        } else if (worksAcrossAgencies && selectedAgencyId) {
           query = query.eq('agency_id', selectedAgencyId);
         }
         return query;
@@ -198,7 +202,7 @@ const SalesOrders = ({ user }: SalesOrdersProps) => {
         returnsQuery = returnsQuery.eq('created_by', user.id);
       } else if (user.role === 'agency') {
         returnsQuery = returnsQuery.eq('agency_id', user.agencyId);
-      } else if (user.role === 'superuser' && selectedAgencyId) {
+      } else if (worksAcrossAgencies && selectedAgencyId) {
         returnsQuery = returnsQuery.eq('agency_id', selectedAgencyId);
       }
 
@@ -444,7 +448,7 @@ const SalesOrders = ({ user }: SalesOrdersProps) => {
     } finally {
       setIsLoading(false);
     }
-  }, [user.id, user.role, user.agencyId, selectedAgencyId, toast]);
+  }, [user.id, user.role, user.agencyId, selectedAgencyId, worksAcrossAgencies, toast]);
 
   const fetchInvoicePage = useCallback(async () => {
     try {
@@ -813,7 +817,7 @@ const SalesOrders = ({ user }: SalesOrdersProps) => {
     setConvertingToInvoiceOrder(null);
   }, [fetchData, fetchInvoicePage]);
 
-  const requiresAgencySelection = user.role === 'superuser' && !selectedAgencyId;
+  const requiresAgencySelection = worksAcrossAgencies && !selectedAgencyId;
   const createDisabled = customers.length === 0 || products.length === 0 || requiresAgencySelection;
 
   if (showCreateForm) {

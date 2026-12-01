@@ -4,6 +4,7 @@ import { Badge } from '@/components/ui/badge';
 import { Building2, Users } from 'lucide-react';
 import { useAgencies } from '@/hooks/useAgency';
 import { User } from '@/types/auth';
+import { useAccess } from '@/hooks/useAccess';
 
 interface AgencySelectorProps {
   user: User;
@@ -22,8 +23,16 @@ const AgencySelector = ({
   showAllOption = true,
   disabled = false 
 }: AgencySelectorProps) => {
-  const { agencies, loading } = useAgencies();
+  const { agencies: allAgencies, loading } = useAgencies();
+  const access = useAccess(user);
   const [selectedAgencyName, setSelectedAgencyName] = useState<string>('');
+
+  // Head office picks from every agency; an area manager only from the ones
+  // allocated to them. The database enforces the same boundary, so this is
+  // about not offering a choice that would come back empty.
+  const agencies = access.isSuperuser
+    ? allAgencies
+    : allAgencies.filter(agency => access.agencyIds.includes(agency.id));
 
   useEffect(() => {
     if (selectedAgencyId) {
@@ -34,8 +43,13 @@ const AgencySelector = ({
     }
   }, [selectedAgencyId, agencies]);
 
-  // Only show agency selector for superusers
-  if (!user || user.role !== 'superuser') {
+  // Shown to whoever works across more than one agency.
+  if (!user || !access.worksAcrossAgencies) {
+    return null;
+  }
+
+  // An area manager with a single agency has nothing to choose between.
+  if (access.isAreaManager && agencies.length <= 1) {
     return null;
   }
 
@@ -56,7 +70,9 @@ const AgencySelector = ({
     <div className="flex items-center gap-3 p-4 bg-blue-50 border border-blue-200 rounded-lg">
       <div className="flex items-center gap-2">
         <Building2 className="h-5 w-5 text-blue-600" />
-        <span className="text-sm font-medium text-blue-900">View Agency Data:</span>
+        <span className="text-sm font-medium text-blue-900">
+          {access.isAreaManager ? 'Working in:' : 'View Agency Data:'}
+        </span>
       </div>
       
       <Select 
@@ -68,7 +84,7 @@ const AgencySelector = ({
           <SelectValue placeholder={loading ? "Loading agencies..." : placeholder} />
         </SelectTrigger>
         <SelectContent>
-          {showAllOption && (
+          {showAllOption && access.isSuperuser && (
             <SelectItem value="all">
               <div className="flex items-center gap-2">
                 <Users className="h-4 w-4" />

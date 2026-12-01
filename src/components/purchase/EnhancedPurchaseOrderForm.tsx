@@ -11,8 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { ArrowLeft, MapPin, Plus, Trash2, Package, Save } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { useToast } from '@/hooks/use-toast';
-import { sendSMS, SmsTemplates } from '@/services/sms.service';
-import { generateAndUploadPurchaseOrderPdf } from '@/services/invoice-pdf.service';
+import { deliverPurchaseOrder } from '@/services/purchase-order-delivery.service';
 import { getExcludedProductIdsForAgency, filterActiveProducts } from '@/utils/productVisibility';
 
 interface EnhancedPurchaseOrderFormProps {
@@ -377,11 +376,13 @@ const EnhancedPurchaseOrderForm = ({ user, onSuccess, onCancel, editingOrder }: 
         orderId = editingOrder.id;
         toast({ title: "Purchase Order Updated", description: `Order has been updated successfully` });
 
-        // Generate PDF and notify team of change (fire-and-forget)
-        generateAndUploadPurchaseOrderPdf({
+        // Send the order to head office's WhatsApp group as a spreadsheet.
+        // Awaited, because an agent must find out if the revision did not arrive.
+        const delivery = await deliverPurchaseOrder({
           purchaseOrderId: orderId,
+          event: 'updated',
           agencyName,
-          date: new Date().toLocaleDateString('en-LK', { timeZone: 'Asia/Colombo' }),
+          total,
           items: orderSummary.map(i => ({
             productName: i.productName,
             color: i.color,
@@ -390,23 +391,18 @@ const EnhancedPurchaseOrderForm = ({ user, onSuccess, onCancel, editingOrder }: 
             unitPrice: i.unitPrice,
             total: i.total,
           })),
-          subtotal: total,
-          discountAmount: 0,
-          total,
           gpsLat: gpsCoordinates.latitude || undefined,
           gpsLng: gpsCoordinates.longitude || undefined,
-        }).then(async pdfUrl => {
-          if (!pdfUrl) console.error('[PO] PDF generation returned null for updated order', orderId);
-          const { data: setting } = await supabase
-            .from('app_settings')
-            .select('value')
-            .eq('key', 'po_notification_phones')
-            .single();
-          const phones = (setting?.value || '').split(',').map((p: string) => p.trim()).filter(Boolean);
-          phones.forEach((phone: string) => {
-            sendSMS(phone, SmsTemplates.purchaseOrderUpdated(agencyName, orderId.slice(0, 8).toUpperCase(), total, pdfUrl ?? undefined));
+        });
+        if (delivery.whatsapp !== 'sent') {
+          toast({
+            title: "Order saved, but not sent to head office",
+            description: delivery.detail
+              ? `WhatsApp delivery failed: ${delivery.detail}. Please tell head office.`
+              : "No WhatsApp group has been set up yet, so nobody was notified.",
+            variant: "destructive",
           });
-        }).catch(err => console.error('[PO] PDF/SMS pipeline failed for updated order', orderId, err));
+        }
 
       } else {
         // Create new order
@@ -443,11 +439,13 @@ const EnhancedPurchaseOrderForm = ({ user, onSuccess, onCancel, editingOrder }: 
         orderId = orderData.id;
         toast({ title: "Purchase Order Created", description: `Order has been created successfully` });
 
-        // Generate PDF and notify company contacts (fire-and-forget)
-        generateAndUploadPurchaseOrderPdf({
+        // Send the order to head office's WhatsApp group as a spreadsheet.
+        // Awaited, because an agent must find out if the order did not arrive.
+        const delivery = await deliverPurchaseOrder({
           purchaseOrderId: orderId,
+          event: 'created',
           agencyName,
-          date: new Date().toLocaleDateString('en-LK', { timeZone: 'Asia/Colombo' }),
+          total,
           items: orderSummary.map(i => ({
             productName: i.productName,
             color: i.color,
@@ -456,23 +454,18 @@ const EnhancedPurchaseOrderForm = ({ user, onSuccess, onCancel, editingOrder }: 
             unitPrice: i.unitPrice,
             total: i.total,
           })),
-          subtotal: total,
-          discountAmount: 0,
-          total,
           gpsLat: gpsCoordinates.latitude || undefined,
           gpsLng: gpsCoordinates.longitude || undefined,
-        }).then(async pdfUrl => {
-          if (!pdfUrl) console.error('[PO] PDF generation returned null for new order', orderId);
-          const { data: setting } = await supabase
-            .from('app_settings')
-            .select('value')
-            .eq('key', 'po_notification_phones')
-            .single();
-          const phones = (setting?.value || '').split(',').map((p: string) => p.trim()).filter(Boolean);
-          phones.forEach((phone: string) => {
-            sendSMS(phone, SmsTemplates.purchaseOrderCreated(agencyName, orderId.slice(0, 8).toUpperCase(), total, pdfUrl ?? undefined));
+        });
+        if (delivery.whatsapp !== 'sent') {
+          toast({
+            title: "Order saved, but not sent to head office",
+            description: delivery.detail
+              ? `WhatsApp delivery failed: ${delivery.detail}. Please tell head office.`
+              : "No WhatsApp group has been set up yet, so nobody was notified.",
+            variant: "destructive",
           });
-        }).catch(err => console.error('[PO] PDF/SMS pipeline failed for new order', orderId, err));
+        }
       }
 
       onSuccess();

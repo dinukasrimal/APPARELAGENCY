@@ -14,7 +14,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { adminCreateAuthUser, adminCreateAuthUserMinimal, adminGeneratePasswordResetLink, adminDeleteUser, isAdminAvailable } from '@/integrations/supabase/admin';
 import { useToast } from '@/hooks/use-toast';
 
-type UserRole = 'agency' | 'superuser' | 'agent';
+type UserRole = 'agency' | 'superuser' | 'agent' | 'area_manager';
 
 interface UserProfile {
   id: string;
@@ -33,6 +33,10 @@ interface Agency {
   phone?: string;
   email?: string;
 }
+
+import AreaManagerAgencies from './AreaManagerAgencies';
+import RolePermissions from './RolePermissions';
+import MinimumStockSettings from './MinimumStockSettings';
 
 interface UserManagementProps {
   user: User;
@@ -591,6 +595,7 @@ const UserManagement = ({ user }: UserManagementProps) => {
                     <SelectContent>
                       <SelectItem value="agent">Agent</SelectItem>
                       <SelectItem value="agency">Agency Manager</SelectItem>
+                      <SelectItem value="area_manager">Area Manager</SelectItem>
                       <SelectItem value="superuser">Superuser</SelectItem>
                     </SelectContent>
                   </Select>
@@ -958,6 +963,12 @@ const UserManagement = ({ user }: UserManagementProps) => {
           )}
         </DialogContent>
       </Dialog>
+
+      {/* Area managers work across agencies, so who they cover and what each
+          user type may do both belong with user management. */}
+      <AreaManagerAgencies />
+      <RolePermissions user={user} />
+      <MinimumStockSettings user={user} />
     </div>
   );
 };
@@ -1006,6 +1017,7 @@ const EditUserForm = ({ user, agencies, onSave, onCancel }: EditUserFormProps) =
           <SelectContent>
             <SelectItem value="agent">Agent</SelectItem>
             <SelectItem value="agency">Agency Manager</SelectItem>
+            <SelectItem value="area_manager">Area Manager</SelectItem>
             <SelectItem value="superuser">Superuser</SelectItem>
           </SelectContent>
         </Select>
