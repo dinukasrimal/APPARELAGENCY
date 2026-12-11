@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef, memo } from 'react';
+import { resizedImageUrl } from '@/utils/imageUrl';
 import { User } from '@/types/auth';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -651,7 +652,8 @@ const Assets = memo(({ user }: AssetsProps) => {
                   {photo && (
                     <div className="mt-2">
                       <img 
-                        src={photo} 
+                        src={resizedImageUrl(photo, { width: 320, height: 128 })}
+                        loading="lazy" 
                         alt="Asset preview" 
                         className="w-full h-32 object-cover rounded-lg border"
                       />
@@ -747,7 +749,8 @@ const Assets = memo(({ user }: AssetsProps) => {
           <Card key={asset.id} className="overflow-hidden touch-manipulation hover:shadow-lg transition-shadow duration-200">
             <div className="aspect-video bg-gray-100 relative">
               <img 
-                src={asset.photo_url} 
+                src={resizedImageUrl(asset.photo_url, { width: 320, height: 192 })}
+                loading="lazy" 
                 alt={asset.description}
                 className="w-full h-full object-cover"
               />

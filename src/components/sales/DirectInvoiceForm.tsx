@@ -14,12 +14,12 @@ import { Badge } from '@/components/ui/badge';
 import { ArrowLeft, MapPin, Plus, Trash2, FileText, Save } from 'lucide-react';
 import SignatureCapture from './SignatureCapture';
 import { supabase } from '@/integrations/supabase/client';
+import { resolveVatForInvoice, isVatCustomer } from '@/services/vat.service';
 import { useToast } from '@/hooks/use-toast';
 import { externalInventoryService, buildStockLookup, lookupProductStock, type ExternalInventoryItem } from '@/services/external-inventory.service';
 import { useDiscountValidation } from '@/hooks/useDiscountValidation';
 import { getAgencyPriceType, getProductPriceForAgency, type PriceType } from '@/utils/agencyPricing';
 import CustomerSearch from '@/components/customers/CustomerSearch';
-import { getNextInvoiceNumber } from '@/utils/invoiceNumber';
 import { getPersistentRequestId, clearPersistentRequestId, isIdempotencyConflict } from '@/utils/idempotentInsert';
 import { isWithinSriLanka } from '@/utils/geoBounds';
 
@@ -54,6 +54,9 @@ const DirectInvoiceForm = ({ user, customers, products, onSuccess, onCancel }: D
   const [signature, setSignature] = useState<string>('');
   const [showSignatureCapture, setShowSignatureCapture] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  // Learnt when the customer is chosen, so a flaky connection at save time
+  // cannot turn a tax invoice into an ordinary one without anyone noticing.
+  const [isVatRegistered, setIsVatRegistered] = useState(false);
   const submitLockRef = useRef(false);
   // Stable idempotency key for this form instance — reused on retries so a lost
   // response cannot create a duplicate invoice.
@@ -244,6 +247,14 @@ const DirectInvoiceForm = ({ user, customers, products, onSuccess, onCancel }: D
   // one line per product/size, so colour isn't part of the lookup.
   const getAvailableStock = (product: Product, size: string) =>
     lookupProductStock(stockLookup, product, size);
+
+  useEffect(() => {
+    if (!selectedCustomerId) {
+      setIsVatRegistered(false);
+      return;
+    }
+    void isVatCustomer(selectedCustomerId).then(setIsVatRegistered);
+  }, [selectedCustomerId]);
 
   useEffect(() => {
     if (selectedCategory && selectedSubCategory && selectedColor) {
@@ -445,7 +456,6 @@ const DirectInvoiceForm = ({ user, customers, products, onSuccess, onCancel }: D
 
       const selectedCustomer = customers.find(c => c.id === selectedCustomerId);
       const { subtotal, discountAmount, total, effectiveDiscountPercentage } = calculateTotals();
-      const invoiceNumber = await getNextInvoiceNumber(supabase, user.agencyId, user.agencyName);
 
       const discountValidation = validateDiscount(effectiveDiscountPercentage);
       if (discountValidation.requiresApproval) {
@@ -459,11 +469,29 @@ const DirectInvoiceForm = ({ user, customers, products, onSuccess, onCancel }: D
         return;
       }
 
+      // A VAT-registered customer gets a tax invoice, and its serial number
+      // comes from the server as the row is written. If that cannot be done
+      // right now the save is stopped: an unnumbered tax invoice is not a tax
+      // invoice, and issuing an ordinary one instead would understate the tax.
+      const vat = await resolveVatForInvoice(selectedCustomerId, isVatRegistered);
+      if (vat.mode === 'blocked') {
+        toast({
+          title: 'Cannot issue a tax invoice yet',
+          description: vat.reasons.join(' '),
+          variant: 'destructive',
+        });
+        submitLockRef.current = false;
+        setIsSubmitting(false);
+        return;
+      }
+      const vatFields = vat.mode === 'issue' ? vat.fields : {};
+
       // Create direct invoice (no sales_order_id)
       let invoiceData: any;
       const { data: insertedInvoice, error: invoiceError } = await supabase
         .from('invoices')
         .insert({
+          ...vatFields,
           customer_id: selectedCustomerId,
           customer_name: selectedCustomer?.name || '',
           agency_id: user.agencyId,
@@ -473,7 +501,7 @@ const DirectInvoiceForm = ({ user, customers, products, onSuccess, onCancel }: D
           latitude: gpsCoordinates.latitude,
           longitude: gpsCoordinates.longitude,
           signature,
-          invoice_number: invoiceNumber,
+          // No invoice_number: the server assigns it from a locked counter.
           created_by: user.id,
           client_request_id: requestId
           // No sales_order_id - this is a direct invoice
@@ -566,6 +594,8 @@ const DirectInvoiceForm = ({ user, customers, products, onSuccess, onCancel }: D
         description: `Invoice ${invoiceData.id} has been created successfully with inventory updated`
       });
 
+      // The number the server actually gave this invoice.
+      const invoiceNumber: string = invoiceData.invoice_number;
       const customerForSms = customers.find(c => c.id === selectedCustomerId) ?? selectedCustomer;
       generateAndUploadInvoicePdf({
         invoiceId: invoiceData.id,

@@ -7,8 +7,8 @@ import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Target, TrendingUp, Calendar, Building2, ExternalLink, ChevronDown, ChevronRight, BarChart3, GitCompare, Receipt } from 'lucide-react';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Target, TrendingUp, Calendar, Building2, ExternalLink, ChevronDown, ChevronRight, BarChart3, GitCompare, Receipt, Ban, AlertTriangle, Loader2 } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { useExternalTargetsWithAchievements, useExternalConnection } from '@/hooks/useExternalData';
 import { ExternalDataService } from '@/services/external-data.service';
@@ -17,6 +17,11 @@ import { chunkArray, fetchAllSupabaseRows } from '@/utils/supabasePagination';
 import { monthStartDate, monthEndDate } from '@/utils/dateRange';
 import AgencySelector from '@/components/common/AgencySelector';
 import { useAgencies } from '@/hooks/useAgency';
+import { useAccess } from '@/hooks/useAccess';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { voidInvoice } from '@/services/payroll.service';
+import CommissionApprovals from '@/components/targets/CommissionApprovals';
 
 interface QuarterlyTargetsManagementProps {
   user: User;
@@ -53,6 +58,8 @@ const QuarterlyTargetsManagement = ({ user }: QuarterlyTargetsManagementProps) =
     user.role === 'superuser' ? null : user.agencyId
   );
   const { toast } = useToast();
+  const access = useAccess(user);
+  const canVoidInvoices = access.can('invoices.void');
   const { agencies } = useAgencies();
 
   // External data hooks
@@ -137,6 +144,11 @@ const QuarterlyTargetsManagement = ({ user }: QuarterlyTargetsManagementProps) =
   const [achievementInvoices, setAchievementInvoices] = useState<Array<{ id: string; invoiceNumber: string | null; customerName: string; total: number; createdAt: string }>>([]);
   const [achievementInvoicesLoading, setAchievementInvoicesLoading] = useState(false);
 
+  // Voiding a duplicate from the same dialog the duplicate is spotted in.
+  const [voidTarget, setVoidTarget] = useState<{ id: string; invoiceNumber: string | null; customerName: string; total: number } | null>(null);
+  const [voidReason, setVoidReason] = useState('');
+  const [voiding, setVoiding] = useState(false);
+
   const openAchievementInvoices = async () => {
     setShowAchievementInvoices(true);
     setAchievementInvoicesLoading(true);
@@ -156,6 +168,54 @@ const QuarterlyTargetsManagement = ({ user }: QuarterlyTargetsManagementProps) =
       setAchievementInvoicesLoading(false);
     }
   };
+
+  const submitVoid = async () => {
+    if (!voidTarget || !voidReason.trim()) return;
+    setVoiding(true);
+    try {
+      await voidInvoice(voidTarget.id, voidReason.trim());
+      toast({
+        title: 'Invoice voided',
+        description: `#${voidTarget.invoiceNumber || voidTarget.id} is struck out. The stock has gone back and the achievement figure no longer counts it.`,
+      });
+      setVoidTarget(null);
+      setVoidReason('');
+      // Reload the list so the figure in front of the approver is the new one.
+      await openAchievementInvoices();
+    } catch (error) {
+      toast({
+        title: 'Could not void the invoice',
+        description: error instanceof Error ? error.message : 'Please try again.',
+        variant: 'destructive',
+      });
+    } finally {
+      setVoiding(false);
+    }
+  };
+
+  /**
+   * Invoices that look like the same sale recorded twice: same customer, same
+   * total, within ten minutes of each other. That is the shape a dropped
+   * connection leaves, and it is what the approver is scanning for.
+   */
+  const duplicateIds = (() => {
+    const flagged = new Set<string>();
+    const seen = new Map<string, { id: string; at: number }[]>();
+    achievementInvoices.forEach((inv) => {
+      const key = `${inv.customerName}|${inv.total}`;
+      const at = inv.createdAt ? new Date(inv.createdAt).getTime() : 0;
+      const list = seen.get(key) ?? [];
+      list.forEach((other) => {
+        if (Math.abs(other.at - at) <= 10 * 60 * 1000) {
+          flagged.add(other.id);
+          flagged.add(inv.id);
+        }
+      });
+      list.push({ id: inv.id, at });
+      seen.set(key, list);
+    });
+    return flagged;
+  })();
 
   const fetchCompCategoryBreakdown = async () => {
     // Superuser with no agency selected = aggregate across ALL agencies.
@@ -1132,17 +1192,43 @@ const QuarterlyTargetsManagement = ({ user }: QuarterlyTargetsManagementProps) =
               </div>
               {achievementInvoices.map((inv) => {
                 const d = inv.createdAt ? new Date(inv.createdAt) : null;
+                const looksDuplicated = duplicateIds.has(inv.id);
                 return (
-                  <div key={inv.id} className="flex justify-between items-start gap-4 px-3 py-2 border-b last:border-0 hover:bg-gray-50">
+                  <div
+                    key={inv.id}
+                    className={`flex justify-between items-start gap-4 px-3 py-2 border-b last:border-0 ${
+                      looksDuplicated ? 'bg-amber-50' : 'hover:bg-gray-50'
+                    }`}
+                  >
                     <div className="min-w-0">
                       <p className="font-medium text-sm truncate">{inv.customerName}</p>
                       <p className="text-xs text-gray-500">#{inv.invoiceNumber || '—'}</p>
+                      {looksDuplicated && (
+                        <p className="text-xs text-amber-800 flex items-center gap-1 mt-0.5">
+                          <AlertTriangle className="h-3 w-3" />
+                          same customer and amount as another within ten minutes
+                        </p>
+                      )}
                     </div>
                     <div className="text-right shrink-0">
                       <p className="font-semibold text-sm">Rs {inv.total.toLocaleString()}</p>
                       <p className="text-xs text-gray-500">
                         {d ? `${d.toLocaleDateString()} ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '—'}
                       </p>
+                      {canVoidInvoices && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="mt-1 h-6 px-2 text-xs text-red-700 border-red-300"
+                          onClick={() => {
+                            setVoidTarget(inv);
+                            setVoidReason('');
+                          }}
+                        >
+                          <Ban className="h-3 w-3 mr-1" />
+                          Void
+                        </Button>
+                      )}
                     </div>
                   </div>
                 );
@@ -1155,6 +1241,55 @@ const QuarterlyTargetsManagement = ({ user }: QuarterlyTargetsManagementProps) =
           )}
         </DialogContent>
       </Dialog>
+
+      <Dialog open={!!voidTarget} onOpenChange={(o) => !o && setVoidTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Ban className="h-5 w-5 text-red-600" />
+              Void this invoice
+            </DialogTitle>
+            <DialogDescription>
+              {voidTarget && (
+                <>
+                  #{voidTarget.invoiceNumber || voidTarget.id} for {voidTarget.customerName}, Rs{' '}
+                  {voidTarget.total.toLocaleString()}. The stock on it goes back, the sales order
+                  total is corrected, and it stops counting towards achievement and towards the
+                  rep's activity for that day. Only head office can reinstate it afterwards.
+                </>
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          <div>
+            <Label>Reason</Label>
+            <Input
+              value={voidReason}
+              onChange={(e) => setVoidReason(e.target.value)}
+              placeholder="e.g. duplicate of #DI2041 from a dropped connection"
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setVoidTarget(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => void submitVoid()}
+              disabled={!voidReason.trim() || voiding}
+            >
+              {voiding && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+              Void invoice
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <CommissionApprovals
+        user={user}
+        year={parseInt(comparisonYear)}
+        month={parseInt(comparisonMonth)}
+        monthLabel={comparisonMonthLabel}
+      />
     </div>
     );
   } catch (error) {

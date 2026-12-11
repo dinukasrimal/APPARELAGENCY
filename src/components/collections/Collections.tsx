@@ -12,6 +12,8 @@ import { Search, User as UserIcon, FileText, DollarSign, Plus, ArrowLeft, MapPin
 import { supabase } from '@/integrations/supabase/client';
 import { fetchAllSupabaseRows } from '@/utils/supabasePagination';
 import { useToast } from '@/hooks/use-toast';
+import { useShopPresence } from '@/hooks/useShopPresence';
+import ShopPresenceDialog from '@/components/visits/ShopPresenceDialog';
 import { CollectionForm } from './CollectionForm';
 import { CollectionDetails } from './CollectionDetails';
 import AgencySelector from '@/components/common/AgencySelector';
@@ -42,6 +44,7 @@ const Collections = ({ user }: CollectionsProps) => {
     user.role === 'superuser' ? null : user.agencyId
   );
   const { toast } = useToast();
+  const shopPresence = useShopPresence(user);
   const { agencies } = useAgencies();
 
   useEffect(() => {
@@ -80,13 +83,20 @@ const Collections = ({ user }: CollectionsProps) => {
       // Built fresh per page: an unpaginated select stops at 1000 rows, which
       // silently dropped customers when no single agency was selected.
       const buildCustomersQuery = () => {
-        let query = supabase.from('customers').select('*');
+        // Named columns, not `*`: the signature and photo columns are images and
+        // were most of the bytes; nothing on this screen shows them.
+        let query = supabase.from('customers').select('id, name, phone, secondary_phone, address, latitude, longitude, agency_id, created_at, created_by');
         if (selectedAgencyId) query = query.eq('agency_id', selectedAgencyId);
         return query;
       };
 
       // Cancelled bills are not collectable and must not show as outstanding.
-      let invoicesQuery = supabase.from('invoices').select('*').is('cancelled_at', null);
+      // No signature column: it is an image per bill, 28 MB across all bills,
+      // and this screen never shows it.
+      let invoicesQuery = supabase
+        .from('invoices')
+        .select('id, invoice_number, sales_order_id, customer_id, customer_name, agency_id, subtotal, discount_amount, total, latitude, longitude, created_at, created_by')
+        .is('cancelled_at', null);
       if (selectedAgencyId) invoicesQuery = invoicesQuery.eq('agency_id', selectedAgencyId);
 
       let collectionsQuery = supabase.from('collections').select(`
@@ -115,8 +125,6 @@ const Collections = ({ user }: CollectionsProps) => {
         name: customer.name,
         phone: customer.phone,
         address: customer.address,
-        storefrontPhoto: customer.storefront_photo,
-        signature: customer.signature,
         gpsCoordinates: { latitude: customer.latitude, longitude: customer.longitude },
         agencyId: customer.agency_id,
         createdAt: new Date(customer.created_at),
@@ -138,7 +146,6 @@ const Collections = ({ user }: CollectionsProps) => {
           discountAmount: invoice.discount_amount,
           total: invoice.total,
           gpsCoordinates: { latitude: invoice.latitude, longitude: invoice.longitude },
-          signature: invoice.signature,
           createdAt: new Date(invoice.created_at),
           createdBy: invoice.created_by
         };
@@ -358,6 +365,15 @@ const Collections = ({ user }: CollectionsProps) => {
 
   const handleCollectionFormSubmit = async (formData: any) => {
     if (submitLockRef.current) return;
+
+    // Asked before the collection is written, and before the submit lock, so
+    // backing out leaves the form usable.
+    const presence = await shopPresence.ask({
+      customerName: formData.customerName,
+      what: 'a collection',
+    });
+    if (!presence) return;
+
     submitLockRef.current = true;
     setIsSubmitting(true);
 
@@ -460,6 +476,23 @@ const Collections = ({ user }: CollectionsProps) => {
             variant: "destructive",
           });
         }
+      }
+
+      const recordedPresence = await shopPresence.save(presence, {
+        documentType: 'collection',
+        agencyId: savedCollection.agency_id,
+        documentId: savedCollection.id,
+        customerId: savedCollection.customer_id,
+        customerName: savedCollection.customer_name,
+        latitude: savedCollection.latitude,
+        longitude: savedCollection.longitude,
+      });
+      if (!recordedPresence.saved) {
+        toast({
+          title: "Shop check not saved",
+          description: `The collection is saved, but the shop check was not: ${recordedPresence.error}`,
+          variant: "destructive",
+        });
       }
 
       // Transform the saved data to match Collection type
@@ -824,6 +857,8 @@ const Collections = ({ user }: CollectionsProps) => {
           )}
         </CardContent>
       </Card>
+
+      <ShopPresenceDialog {...shopPresence.dialogProps} />
     </div>
   );
 };

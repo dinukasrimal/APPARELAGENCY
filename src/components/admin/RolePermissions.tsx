@@ -7,10 +7,11 @@ import { ShieldCheck } from 'lucide-react';
 import { PERMISSION_REGISTRY } from '@/utils/permissions';
 import { User } from '@/types/auth';
 
-const ROLES: Array<{ key: 'agent' | 'agency' | 'area_manager'; label: string }> = [
+const ROLES: Array<{ key: 'agent' | 'agency' | 'area_manager' | 'sales_manager'; label: string }> = [
   { key: 'agent', label: 'Agent' },
   { key: 'agency', label: 'Agency Manager' },
   { key: 'area_manager', label: 'Area Manager' },
+  { key: 'sales_manager', label: 'Sales Manager' },
 ];
 
 /**
@@ -49,7 +50,7 @@ const RolePermissions = ({ user }: { user: User }) => {
       const { error } = await supabase
         .from('role_permissions')
         .upsert(
-          { role: role as 'agent' | 'agency' | 'area_manager', permission, allowed, updated_at: new Date().toISOString(), updated_by: user.id },
+          { role: role as 'agent' | 'agency' | 'area_manager' | 'sales_manager', permission, allowed, updated_at: new Date().toISOString(), updated_by: user.id },
           { onConflict: 'role,permission' },
         );
       if (error) throw error;

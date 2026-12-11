@@ -7,15 +7,17 @@ import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { MapPinned } from 'lucide-react';
 
-interface Manager { id: string; name: string; email: string }
+interface Manager { id: string; name: string; email: string; role: string }
 interface Agency { id: string; name: string }
 
 /**
- * Which agencies each area manager looks after.
+ * Which agencies each area manager or sales manager looks after.
  *
  * Ticking an agency here is what gives them access to its customers, stock,
  * orders and bills — the database reads this same table, so the tick is the
- * permission, not a reflection of one.
+ * permission, not a reflection of one. The database's allocation check is
+ * role-blind, so a sales manager is allocated agencies exactly as an area
+ * manager is.
  */
 const AreaManagerAgencies = () => {
   const { toast } = useToast();
@@ -29,7 +31,11 @@ const AreaManagerAgencies = () => {
   const loadLists = useCallback(async () => {
     setLoading(true);
     const [managerResult, agencyResult] = await Promise.all([
-      supabase.from('profiles').select('id, name, email').eq('role', 'area_manager').order('name'),
+      supabase
+        .from('profiles')
+        .select('id, name, email, role')
+        .in('role', ['area_manager', 'sales_manager'])
+        .order('name'),
       supabase.from('agencies').select('id, name').order('name'),
     ]);
     setManagers(managerResult.data || []);
@@ -87,7 +93,7 @@ const AreaManagerAgencies = () => {
       <CardHeader className="pb-3">
         <CardTitle className="flex items-center gap-2 text-base">
           <MapPinned className="h-4 w-4" />
-          Area manager agencies
+          Agencies by manager
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -95,18 +101,20 @@ const AreaManagerAgencies = () => {
           <p className="py-4 text-sm text-muted-foreground">Loading…</p>
         ) : managers.length === 0 ? (
           <p className="py-4 text-sm text-muted-foreground">
-            No area managers yet. Set someone's role to Area Manager above, then come back to allocate agencies.
+            Nobody to allocate yet. Set someone's role to Area Manager or Sales Manager above, then come
+            back to allocate agencies.
           </p>
         ) : (
           <>
             <div>
-              <label className="text-sm font-medium">Area manager</label>
+              <label className="text-sm font-medium">Area or sales manager</label>
               <Select value={selectedManagerId} onValueChange={setSelectedManagerId}>
-                <SelectTrigger className="mt-1"><SelectValue placeholder="Choose an area manager" /></SelectTrigger>
+                <SelectTrigger className="mt-1"><SelectValue placeholder="Choose a manager" /></SelectTrigger>
                 <SelectContent>
                   {managers.map(manager => (
                     <SelectItem key={manager.id} value={manager.id}>
-                      {manager.name} · {manager.email}
+                      {manager.name} · {manager.role === 'sales_manager' ? 'Sales manager' : 'Area manager'}{' '}
+                      · {manager.email}
                     </SelectItem>
                   ))}
                 </SelectContent>

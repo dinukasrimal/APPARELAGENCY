@@ -21,6 +21,8 @@ import {
   Clock
 } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
+import { useShopPresence } from '@/hooks/useShopPresence';
+import ShopPresenceDialog from '@/components/visits/ShopPresenceDialog';
 import { supabase } from '@/integrations/supabase/client';
 
 interface DeliveryDetailsProps {
@@ -42,6 +44,7 @@ const DeliveryDetails = ({ delivery, invoice, user, onBack, onSuccess }: Deliver
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [isDrawing, setIsDrawing] = useState(false);
   const { toast } = useToast();
+  const shopPresence = useShopPresence(user);
 
   useEffect(() => {
     if (delivery.deliveryLatitude && delivery.deliveryLongitude) {
@@ -172,6 +175,13 @@ const DeliveryDetails = ({ delivery, invoice, user, onBack, onSuccess }: Deliver
       return;
     }
 
+    // Asked before the delivery is marked done, so it cannot be answered after.
+    const presence = await shopPresence.ask({
+      customerName: delivery.customerName ?? invoice?.customerName,
+      what: 'a delivery',
+    });
+    if (!presence) return;
+
     setIsDelivering(true);
     try {
       // Capture GPS if not already captured
@@ -197,9 +207,21 @@ const DeliveryDetails = ({ delivery, invoice, user, onBack, onSuccess }: Deliver
 
       if (error) throw error;
 
+      const recorded = await shopPresence.save(presence, {
+        documentType: 'delivery',
+        documentId: delivery.id,
+        customerId: delivery.customerId ?? invoice?.customerId,
+        customerName: delivery.customerName ?? invoice?.customerName,
+        latitude: coords.latitude,
+        longitude: coords.longitude,
+      });
+
       toast({
         title: 'Delivery Completed',
-        description: `Delivery has been successfully completed and marked as delivered`,
+        description: recorded.saved
+          ? 'Delivery has been successfully completed and marked as delivered'
+          : `Delivery completed, but the shop check was not saved: ${recorded.error}`,
+        variant: recorded.saved ? undefined : 'destructive',
       });
 
       onSuccess();
@@ -475,6 +497,8 @@ const DeliveryDetails = ({ delivery, invoice, user, onBack, onSuccess }: Deliver
           </AlertDescription>
         </Alert>
       )}
+
+      <ShopPresenceDialog {...shopPresence.dialogProps} />
     </div>
   );
 };

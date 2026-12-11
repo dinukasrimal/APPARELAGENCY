@@ -73,7 +73,9 @@ const VisualPOSScreen = ({ user, onSubmit, onCancel }: VisualPOSScreenProps) => 
       // Paged — an unpaginated select stops at 1000 rows, so a superuser
       // (who is not filtered to one agency) lost customers off the end.
       const data = await fetchAllSupabaseRows<any>(() => {
-        let query = supabase.from('customers').select('*');
+        // Named columns, not `*`: the signature and photo columns are images and
+        // were most of the bytes; nothing on this screen shows them.
+        let query = supabase.from('customers').select('id, name, phone, secondary_phone, address, latitude, longitude, agency_id, created_at, created_by');
 
         if (user.role !== 'superuser' && user.agencyId) {
           query = query.eq('agency_id', user.agencyId);

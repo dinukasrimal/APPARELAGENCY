@@ -22,7 +22,13 @@ const UserManagement = lazy(() => import('@/components/admin/UserManagement'));
 const OdooPartnerMapping = lazy(() => import('@/components/admin/OdooPartnerMapping'));
 const SuperuserApprovalManagement = lazy(() => import('@/components/sales/SuperuserApprovalManagement'));
 const DiscountManagement = lazy(() => import('@/components/admin/DiscountManagement'));
-const AgencyFeatureAccess = lazy(() => import('@/components/admin/AgencyFeatureAccess'));
+const UserFeatureAccess = lazy(() => import('@/components/admin/UserFeatureAccess'));
+const SetTargets = lazy(() => import('@/components/targets/SetTargets'));
+const ExpenseAuditReport = lazy(() => import('@/components/reports/ExpenseAuditReport'));
+const Payroll = lazy(() => import('@/components/payroll/Payroll'));
+const PayrollSettings = lazy(() => import('@/components/payroll/PayrollSettings'));
+const MyPayslip = lazy(() => import('@/components/payroll/MyPayslip'));
+const VatSettings = lazy(() => import('@/components/admin/VatSettings'));
 const AgencyPricingConfiguration = lazy(() => import('@/components/admin/AgencyPricingConfiguration'));
 const SimpleCompanyReturns = lazy(() => import('@/components/returns/SimpleCompanyReturns'));
 const Reports = lazy(() => import('@/components/reports/Reports'));
@@ -111,6 +117,42 @@ const Dashboard = memo(({ user, onLogout }: DashboardProps) => {
             <QuarterlyTargetsManagement user={user} />
           </Suspense>
         );
+      case 'target-setup':
+        return (
+          <Suspense fallback={<ModuleLoader />}>
+            <SetTargets user={user} />
+          </Suspense>
+        );
+      case 'expense-audit':
+        return (
+          <Suspense fallback={<ModuleLoader />}>
+            <ExpenseAuditReport user={user} />
+          </Suspense>
+        );
+      case 'vat-settings':
+        return (
+          <Suspense fallback={<ModuleLoader />}>
+            <VatSettings user={user} />
+          </Suspense>
+        );
+      case 'my-payslip':
+        return (
+          <Suspense fallback={<ModuleLoader />}>
+            <MyPayslip user={user} />
+          </Suspense>
+        );
+      case 'payroll':
+        return (
+          <Suspense fallback={<ModuleLoader />}>
+            <Payroll user={user} />
+          </Suspense>
+        );
+      case 'payroll-settings':
+        return (
+          <Suspense fallback={<ModuleLoader />}>
+            <PayrollSettings user={user} />
+          </Suspense>
+        );
       case 'user-management':
         return (
           <Suspense fallback={<ModuleLoader />}>
@@ -138,7 +180,7 @@ const Dashboard = memo(({ user, onLogout }: DashboardProps) => {
       case 'agency-feature-access':
         return (
           <Suspense fallback={<ModuleLoader />}>
-            <AgencyFeatureAccess user={user} />
+            <UserFeatureAccess user={user} />
           </Suspense>
         );
       case 'agency-pricing-configuration':

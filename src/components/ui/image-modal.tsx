@@ -1,6 +1,7 @@
 import React from 'react';
 import { X } from 'lucide-react';
 import { Button } from './button';
+import { viewerImageUrl } from '@/utils/imageUrl';
 
 interface ImageModalProps {
   isOpen: boolean;
@@ -11,6 +12,11 @@ interface ImageModalProps {
 
 const ImageModal = ({ isOpen, onClose, imageUrl, title }: ImageModalProps) => {
   if (!isOpen) return null;
+
+  // A screen-sized copy rather than the camera original (~6x smaller). The
+  // original is one tap away for when the detail matters, e.g. a receipt.
+  const displayUrl = viewerImageUrl(imageUrl) || imageUrl;
+  const isResized = displayUrl !== imageUrl;
 
   const handleBackdropClick = (e: React.MouseEvent) => {
     if (e.target === e.currentTarget) {
@@ -43,11 +49,22 @@ const ImageModal = ({ isOpen, onClose, imageUrl, title }: ImageModalProps) => {
         
         {/* Image */}
         <img
-          src={imageUrl}
+          src={displayUrl}
           alt={title || 'Image'}
           className="w-full h-full object-contain rounded-lg"
           style={{ maxHeight: '90vh' }}
+          decoding="async"
         />
+        {isResized && (
+          <a
+            href={imageUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="absolute bottom-4 right-4 z-10 rounded bg-black bg-opacity-50 px-3 py-1 text-xs text-white hover:bg-opacity-75"
+          >
+            Open full resolution
+          </a>
+        )}
       </div>
     </div>
   );

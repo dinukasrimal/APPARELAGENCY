@@ -9,9 +9,9 @@ import { Input } from '@/components/ui/input';
 import { ArrowLeft, FileText, Plus, Minus } from 'lucide-react';
 import SignatureCapture from './SignatureCapture';
 import { supabase } from '@/integrations/supabase/client';
+import { resolveVatForInvoice, isVatCustomer } from '@/services/vat.service';
 import { useToast } from '@/hooks/use-toast';
 import { externalInventoryService } from '@/services/external-inventory.service';
-import { getNextInvoiceNumber } from '@/utils/invoiceNumber';
 import { getPersistentRequestId, clearPersistentRequestId, isIdempotencyConflict } from '@/utils/idempotentInsert';
 import { assertWithinSriLanka } from '@/utils/geoBounds';
 import { Database } from '@/integrations/supabase/types';
@@ -56,6 +56,14 @@ const CreateInvoiceForm = ({ user, salesOrder, invoicedItems = [], onSubmit, onC
   const [signature, setSignature] = useState<string>('');
   const [showSignatureCapture, setShowSignatureCapture] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  // Learnt when the form opens, so a flaky connection at save time cannot turn
+  // a tax invoice into an ordinary one without anyone noticing.
+  const [isVatRegistered, setIsVatRegistered] = useState(false);
+
+  useEffect(() => {
+    if (!salesOrder.customerId) return;
+    void isVatCustomer(salesOrder.customerId).then(setIsVatRegistered);
+  }, [salesOrder.customerId]);
   const submitLockRef = useRef(false);
   // Stable idempotency key for this form instance — reused on retries so a lost
   // response cannot create a duplicate invoice.
@@ -155,7 +163,6 @@ const CreateInvoiceForm = ({ user, salesOrder, invoicedItems = [], onSubmit, onC
 
       const coords = await captureGPS();
       setGpsCoordinates(coords);
-      const invoiceNumber = await getNextInvoiceNumber(supabase, salesOrder.agencyId, user.agencyName);
 
       console.log('Creating invoice with data:', {
         salesOrder,
@@ -174,7 +181,9 @@ const CreateInvoiceForm = ({ user, salesOrder, invoicedItems = [], onSubmit, onC
         latitude: coords.latitude,
         longitude: coords.longitude,
         signature,
-        invoice_number: invoiceNumber,
+        // No invoice_number: the server assigns it as the row is written, from
+        // a locked per-agency counter. A number worked out on the phone is
+        // what collided when two reps saved at once.
         created_by: user.id,
         client_request_id: requestId
       };
@@ -182,6 +191,24 @@ const CreateInvoiceForm = ({ user, salesOrder, invoicedItems = [], onSubmit, onC
       // Only include sales_order_id if it's a valid UUID
       if (salesOrder.id && salesOrder.id.includes('-') && salesOrder.id.length === 36) {
         invoiceData.sales_order_id = salesOrder.id;
+      }
+
+      // A VAT-registered customer gets a tax invoice, and its serial number
+      // comes from the server as the row is written. If that cannot be done
+      // right now the save is stopped: an unnumbered tax invoice is not a tax
+      // invoice, and issuing an ordinary one instead would understate the tax.
+      const vat = await resolveVatForInvoice(salesOrder.customerId, isVatRegistered);
+      if (vat.mode === 'blocked') {
+        toast({
+          title: 'Cannot issue a tax invoice yet',
+          description: vat.reasons.join(' '),
+          variant: 'destructive',
+        });
+        setIsSubmitting(false);
+        return;
+      }
+      if (vat.mode === 'issue') {
+        Object.assign(invoiceData, vat.fields);
       }
 
       let invoice: any;
@@ -308,7 +335,7 @@ const CreateInvoiceForm = ({ user, salesOrder, invoicedItems = [], onSubmit, onC
       ]).then(async ([{ data: cust }, { data: ag }]) => {
         const pdfUrl = await generateAndUploadInvoicePdf({
           invoiceId: invoice.id,
-          invoiceNumber: invoice.invoice_number || invoiceNumber,
+          invoiceNumber: invoice.invoice_number,
           customerName: salesOrder.customerName,
           customerAddress: cust?.address || undefined,
           agencyName: ag?.name ?? 'Agency',
@@ -327,12 +354,12 @@ const CreateInvoiceForm = ({ user, salesOrder, invoicedItems = [], onSubmit, onC
           gpsLat: coords.latitude || undefined,
           gpsLng: coords.longitude || undefined,
         });
-        sendSMS(cust?.phone, SmsTemplates.invoiceCreated(salesOrder.customerName, invoice.invoice_number || invoiceNumber, total, pdfUrl ?? undefined));
+        sendSMS(cust?.phone, SmsTemplates.invoiceCreated(salesOrder.customerName, invoice.invoice_number, total, pdfUrl ?? undefined));
       });
 
       const invoiceResponseData = {
         salesOrderId: salesOrder.id,
-        invoiceNumber: invoice.invoice_number || invoiceNumber,
+        invoiceNumber: invoice.invoice_number,
         customerId: salesOrder.customerId,
         customerName: salesOrder.customerName,
         agencyId: salesOrder.agencyId,

@@ -14,6 +14,8 @@ import { Badge } from '@/components/ui/badge';
 import { ArrowLeft, MapPin, Plus, Trash2, ShoppingCart, Save, AlertTriangle } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { useToast } from '@/hooks/use-toast';
+import { useShopPresence } from '@/hooks/useShopPresence';
+import ShopPresenceDialog from '@/components/visits/ShopPresenceDialog';
 import CustomerSearch from '@/components/customers/CustomerSearch';
 import { useDraftSalesOrder } from '@/hooks/useDraftSalesOrder';
 import { useDiscountValidation } from '@/hooks/useDiscountValidation';
@@ -77,6 +79,7 @@ const EnhancedSalesOrderForm = ({
   const [stockLookup, setStockLookup] = useState<Map<string, number>>(new Map());
   const [inventoryLoading, setInventoryLoading] = useState(false);
   const { toast } = useToast();
+  const shopPresence = useShopPresence(user);
   const { agencyDiscountLimit, validateDiscount, loading: discountLoading } = useDiscountValidation(user);
 
   // Load agency pricing preference
@@ -583,6 +586,14 @@ const EnhancedSalesOrderForm = ({
       return;
     }
 
+    // Asked before anything is written, and before the submit lock is taken so
+    // that backing out leaves the form usable.
+    const presence = await shopPresence.ask({
+      customerName: selectedCustomer.name,
+      what: 'a sales order',
+    });
+    if (!presence) return;
+
     submitLockRef.current = true;
     setIsSubmitting(true);
 
@@ -730,10 +741,27 @@ const EnhancedSalesOrderForm = ({
         await createInventoryTransactions(orderData.id, orderSummary);
       }
 
+      const recorded = await shopPresence.save(presence, {
+        documentType: 'sales_order',
+        documentId: orderData.id,
+        customerId: selectedCustomer.id,
+        customerName: selectedCustomer.name,
+        latitude: coords.latitude,
+        longitude: coords.longitude,
+      });
+
       toast({
         title: "Sales Order Saved",
         description: `Order ${orderData.id} has been ${requiresApproval ? 'submitted for approval' : 'approved'} ${discountPercentage > 0 ? `with ${discountPercentage}% discount` : ''}${discountValidation.message ? ` - ${discountValidation.message}` : ''}`
       });
+
+      if (!recorded.saved) {
+        toast({
+          title: "Shop check not saved",
+          description: `The order is saved, but the shop check was not: ${recorded.error}`,
+          variant: "destructive",
+        });
+      }
 
       generateAndUploadSalesOrderPdf({
         orderId: orderData.id,
@@ -1091,6 +1119,8 @@ const EnhancedSalesOrderForm = ({
           </Card>
         </div>
       </div>
+
+      <ShopPresenceDialog {...shopPresence.dialogProps} />
     </div>
   );
 };

@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { User } from '@/types/auth';
 import { Customer } from '@/types/customer';
 import { Button } from '@/components/ui/button';
@@ -12,21 +12,42 @@ import { isWithinSriLanka } from '@/utils/geoBounds';
 import SignatureCapture from '@/components/sales/SignatureCapture';
 import InAppCamera from '@/components/camera/InAppCamera';
 import { uploadCustomerPhoto, base64ToBlob } from '@/utils/storage';
+import { supabase } from '@/integrations/supabase/client';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 
 interface CustomerFormProps {
   user: User;
   customer?: Customer | null;
   onSubmit: (customer: Omit<Customer, 'id' | 'createdAt' | 'createdBy'>) => void;
   onCancel: () => void;
+  /**
+   * Agencies the person filling the form may choose between. Given for head
+   * office and area/sales managers, who work in several agencies: the form
+   * then asks which agency and which sales rep the customer belongs to,
+   * instead of filing it silently under the manager.
+   */
+  agencyOptions?: Array<{ id: string; name: string }>;
+  /** Pre-selects the agency, e.g. the one already chosen in the list filter. */
+  defaultAgencyId?: string;
 }
 
-const CustomerForm = ({ user, customer, onSubmit, onCancel }: CustomerFormProps) => {
+interface Rep { id: string; name: string; role: string }
+
+const CustomerForm = ({ user, customer, onSubmit, onCancel, agencyOptions, defaultAgencyId }: CustomerFormProps) => {
+  const choosesAgency = !!agencyOptions;
   const [formData, setFormData] = useState({
     name: customer?.name || '',
     phone: customer?.phone || '',
     secondaryPhone: customer?.secondaryPhone || '',
     address: customer?.address || '',
-    agencyId: customer?.agencyId || user.agencyId || '',
+    agencyId: customer?.agencyId
+      || (agencyOptions
+        ? (defaultAgencyId && agencyOptions.some(a => a.id === defaultAgencyId)
+          ? defaultAgencyId
+          : agencyOptions.length === 1 ? agencyOptions[0].id : '')
+        : user.agencyId)
+      || '',
+    assignedTo: customer?.assignedTo || (agencyOptions ? '' : user.id),
     shopOwnerName: customer?.shopOwnerName || '',
     shopOwnerBirthday: customer?.shopOwnerBirthday || ''
   });
@@ -45,6 +66,33 @@ const CustomerForm = ({ user, customer, onSubmit, onCancel }: CustomerFormProps)
   const [phoneError, setPhoneError] = useState('');
   const [secondaryPhoneError, setSecondaryPhoneError] = useState('');
   const { toast } = useToast();
+
+  // The sales reps of the chosen agency, for a manager to pick from.
+  const [reps, setReps] = useState<Rep[]>([]);
+  const [repsLoading, setRepsLoading] = useState(false);
+  useEffect(() => {
+    if (!choosesAgency || !formData.agencyId) { setReps([]); return; }
+    let cancelled = false;
+    setRepsLoading(true);
+    supabase
+      .from('profiles')
+      .select('id, name, role')
+      .eq('agency_id', formData.agencyId)
+      .in('role', ['agent', 'agency'])
+      .order('name')
+      .then(({ data }) => {
+        if (cancelled) return;
+        const list = (data || []) as Rep[];
+        setReps(list);
+        // Most agencies have one rep: pick them rather than make the manager do it.
+        setFormData(prev => {
+          if (prev.assignedTo && list.some(r => r.id === prev.assignedTo)) return prev;
+          return { ...prev, assignedTo: list.length === 1 ? list[0].id : '' };
+        });
+        setRepsLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [choosesAgency, formData.agencyId]);
 
   const validatePhone = (phone: string) => {
     // Remove any non-numeric characters
@@ -109,6 +157,24 @@ const CustomerForm = ({ user, customer, onSubmit, onCancel }: CustomerFormProps)
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    if (choosesAgency && !formData.agencyId) {
+      toast({
+        title: "Choose the agency",
+        description: "Select which agency this customer belongs to.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    if (choosesAgency && reps.length > 0 && !formData.assignedTo) {
+      toast({
+        title: "Choose the sales rep",
+        description: "Select the sales rep who will look after this customer.",
+        variant: "destructive",
+      });
+      return;
+    }
     
     // Validation
     if (!formData.name.trim()) {
@@ -325,6 +391,59 @@ const CustomerForm = ({ user, customer, onSubmit, onCancel }: CustomerFormProps)
               <CardTitle className="text-lg sm:text-xl">Basic Information</CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
+              {choosesAgency && (
+                <div className="space-y-4 rounded-lg border border-blue-200 bg-blue-50 p-3">
+                  <div>
+                    <Label>Agency *</Label>
+                    <Select
+                      value={formData.agencyId}
+                      onValueChange={(value) => setFormData({ ...formData, agencyId: value, assignedTo: '' })}
+                      // Moving an existing customer to another agency would
+                      // strand its orders and bills, so only a new one can choose.
+                      disabled={!!customer}
+                    >
+                      <SelectTrigger className="mt-1 bg-white">
+                        <SelectValue placeholder="Which agency is this customer for?" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {agencyOptions!.map(agency => (
+                          <SelectItem key={agency.id} value={agency.id}>{agency.name}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div>
+                    <Label>Sales rep {reps.length > 0 && '*'}</Label>
+                    <Select
+                      value={formData.assignedTo}
+                      onValueChange={(value) => setFormData({ ...formData, assignedTo: value })}
+                      disabled={!formData.agencyId || repsLoading || reps.length === 0}
+                    >
+                      <SelectTrigger className="mt-1 bg-white">
+                        <SelectValue
+                          placeholder={
+                            !formData.agencyId ? 'Choose the agency first'
+                              : repsLoading ? 'Loading reps…'
+                              : reps.length === 0 ? 'This agency has no sales reps'
+                              : 'Who looks after this customer?'
+                          }
+                        />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {reps.map(rep => (
+                          <SelectItem key={rep.id} value={rep.id}>
+                            {rep.name} · {rep.role === 'agent' ? 'Agent' : 'Agency'}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <p className="mt-1 text-xs text-gray-600">
+                      The customer appears in this rep's lists. You are still recorded as the one who added it.
+                    </p>
+                  </div>
+                </div>
+              )}
+
               <div>
                 <Label htmlFor="name">Customer Name *</Label>
                 <Input

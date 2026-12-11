@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { User } from '@/types/auth';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { useAgency } from '@/hooks/useAgency';
+import { amIOnPayroll } from '@/services/payroll.service';
 import {
   BarChart3,
   Users,
@@ -11,6 +12,10 @@ import {
   Truck,
   Warehouse,
   Target,
+  ShieldAlert,
+  Wallet,
+  Receipt,
+  SlidersHorizontal,
   FileText,
   Settings,
   ChevronLeft,
@@ -30,7 +35,8 @@ import {
   Bell,
   Link2,
 } from 'lucide-react';
-import { useAgencyFeatureAccess } from '@/hooks/useAgencyFeatureAccess';
+import { useUserFeatureAccess } from '@/hooks/useUserFeatureAccess';
+import { useAccess } from '@/hooks/useAccess';
 
 interface SidebarProps {
   user: User;
@@ -40,11 +46,24 @@ interface SidebarProps {
   onToggle: () => void;
 }
 
-type ActiveModule = 'dashboard' | 'customers' | 'products' | 'sales' | 'purchase' | 'inventory' | 'targets' | 'reports' | 'user-management' | 'non-productive-visits' | 'time-tracking' | 'company-returns' | 'assets' | 'collections' | 'return-cheques' | 'discount-management' | 'approval-management' | 'agency-pricing-configuration' | 'agency-feature-access' | 'fuel-expenses' | 'partner-mapping';
+type ActiveModule = 'dashboard' | 'customers' | 'products' | 'sales' | 'purchase' | 'inventory' | 'targets' | 'reports' | 'user-management' | 'non-productive-visits' | 'time-tracking' | 'company-returns' | 'assets' | 'collections' | 'return-cheques' | 'discount-management' | 'approval-management' | 'agency-pricing-configuration' | 'agency-feature-access' | 'fuel-expenses' | 'partner-mapping' | 'target-setup' | 'expense-audit' | 'payroll' | 'payroll-settings' | 'my-payslip' | 'vat-settings';
 
 const Sidebar = ({ user, activeModule, onModuleChange, isOpen, onToggle }: SidebarProps) => {
   const { agency } = useAgency(user.agencyId);
-  const { features } = useAgencyFeatureAccess(user.role === 'superuser' || user.role === 'area_manager' ? null : user.agencyId);
+  // Per person now, so an area manager who is granted the module can see it;
+  // before, they were passed no agency and so never could.
+  const { features } = useUserFeatureAccess(user.id);
+  const access = useAccess(user);
+  const canSetTargets = access.can('targets.set');
+  const canAuditExpenses = access.can('reports.expense_audit');
+  const canViewPayroll = access.can('payroll.view') || access.can('payroll.manage');
+  const canManagePayroll = access.can('payroll.manage');
+  const canManageVat = access.can('vat.manage');
+  // Anyone paid through the app can see their own payslip, whatever their role.
+  const [onPayroll, setOnPayroll] = useState(false);
+  useEffect(() => {
+    void amIOnPayroll().then(setOnPayroll);
+  }, [user.id]);
   
   const sidebarItems = [
     { id: 'dashboard', label: 'Dashboard', icon: BarChart3, roles: ['agency', 'superuser', 'agent', 'area_manager'] },
@@ -61,11 +80,17 @@ const Sidebar = ({ user, activeModule, onModuleChange, isOpen, onToggle }: Sideb
     { id: 'purchase', label: 'Purchase', icon: Truck, roles: ['agency', 'superuser', 'agent', 'area_manager'] },
     { id: 'inventory', label: 'Inventory', icon: Warehouse, roles: ['agency', 'superuser', 'agent', 'area_manager'] },
     { id: 'targets', label: 'Targets', icon: Target, roles: ['agency', 'superuser', 'area_manager'] },
+    { id: 'target-setup', label: 'Set Targets', icon: Target, roles: ['agency', 'superuser', 'area_manager'] },
+    { id: 'expense-audit', label: 'Expense vs Activity', icon: ShieldAlert, roles: ['agency', 'superuser', 'area_manager'] },
+    { id: 'my-payslip', label: 'My Payslip', icon: Wallet, roles: ['agency', 'agent', 'superuser', 'area_manager', 'sales_manager'] },
+    { id: 'payroll', label: 'Payroll', icon: Wallet, roles: ['agency', 'superuser', 'area_manager', 'sales_manager'] },
+    { id: 'payroll-settings', label: 'Payroll Settings', icon: SlidersHorizontal, roles: ['agency', 'superuser', 'area_manager', 'sales_manager'] },
+    { id: 'vat-settings', label: 'VAT Settings', icon: Receipt, roles: ['agency', 'superuser', 'area_manager', 'sales_manager'] },
     { id: 'user-management', label: 'User Management', icon: UserCog, roles: ['superuser'] },
     { id: 'partner-mapping', label: 'Partner Mapping', icon: Link2, roles: ['superuser'] },
     { id: 'approval-management', label: 'Order Approvals', icon: CheckSquare, roles: ['superuser'] },
     { id: 'discount-management', label: 'Discount Management', icon: Percent, roles: ['superuser'] },
-    { id: 'agency-feature-access', label: 'Agency Features', icon: Settings, roles: ['superuser'] },
+    { id: 'agency-feature-access', label: 'User Features', icon: Settings, roles: ['superuser'] },
     { id: 'agency-pricing-configuration', label: 'Agency Pricing', icon: Settings, roles: ['superuser'] },
     { id: 'po-notification-settings', label: 'PO Notifications', icon: Bell, roles: ['superuser'] },
     {
@@ -81,6 +106,14 @@ const Sidebar = ({ user, activeModule, onModuleChange, isOpen, onToggle }: Sideb
     if (item.id === 'fuel-expenses' && user.role !== 'superuser') {
       return features.enableFuelExpenses;
     }
+    // Only offered to those allowed to set targets; the screen says so too,
+    // for anyone who reaches it by other means.
+    if (item.id === 'target-setup') return canSetTargets;
+    if (item.id === 'expense-audit') return canAuditExpenses;
+    if (item.id === 'payroll') return canViewPayroll;
+    if (item.id === 'payroll-settings') return canManagePayroll;
+    if (item.id === 'my-payslip') return onPayroll;
+    if (item.id === 'vat-settings') return canManageVat;
     return true;
   });
 

@@ -6,6 +6,11 @@ import { useIsMobile } from '@/hooks/use-mobile';
 import { Camera as CapacitorCamera, CameraResultType, CameraSource } from '@capacitor/camera';
 import { Capacitor } from '@capacitor/core';
 
+
+/** Longest side of a saved photo, in pixels. */
+const MAX_PHOTO_EDGE = 1600;
+/** JPEG quality for saved photos. */
+const PHOTO_QUALITY_PERCENT = 75;
 interface InAppCameraProps {
   onPhotoTaken: (photoData: string) => void;
   onCancel: () => void;
@@ -38,7 +43,12 @@ const InAppCamera = ({ onPhotoTaken, onCancel }: InAppCameraProps) => {
   const openNativeCamera = async () => {
     try {
       const photo = await CapacitorCamera.getPhoto({
-        quality: 90,
+        // Capped, not the sensor's full 12+ MP: a shop front, a rack or an
+        // odometer reads perfectly at 1600 px, and the file drops from ~1.5 MB
+        // to ~200 KB -- faster to upload on mobile data, faster to show later.
+        quality: PHOTO_QUALITY_PERCENT,
+        width: MAX_PHOTO_EDGE,
+        height: MAX_PHOTO_EDGE,
         allowEditing: false,
         resultType: CameraResultType.DataUrl,
         source: CameraSource.Camera,
@@ -128,15 +138,16 @@ const InAppCamera = ({ onPhotoTaken, onCancel }: InAppCameraProps) => {
 
     if (!context) return;
 
-    // Set canvas size to match video
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
+    // Scale down so the long edge is at most MAX_PHOTO_EDGE (never up).
+    const scale = Math.min(1, MAX_PHOTO_EDGE / Math.max(video.videoWidth, video.videoHeight));
+    canvas.width = Math.round(video.videoWidth * scale);
+    canvas.height = Math.round(video.videoHeight * scale);
 
     // Draw video frame to canvas
     context.drawImage(video, 0, 0, canvas.width, canvas.height);
 
     // Convert to base64
-    const photoData = canvas.toDataURL('image/jpeg', 0.9);
+    const photoData = canvas.toDataURL('image/jpeg', PHOTO_QUALITY_PERCENT / 100);
     setCapturedPhoto(photoData);
 
     toast({

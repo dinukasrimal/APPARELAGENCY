@@ -13,6 +13,8 @@ import { Plus, MapPin, Search, Calendar, ArrowLeft, Users } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { fetchAllSupabaseRows } from '@/utils/supabasePagination';
 import { useToast } from '@/hooks/use-toast';
+import { useShopPresence } from '@/hooks/useShopPresence';
+import ShopPresenceDialog from '@/components/visits/ShopPresenceDialog';
 import { isWithinSriLanka } from '@/utils/geoBounds';
 import CustomerSearch from '@/components/customers/CustomerSearch';
 import AgencySelector from '@/components/common/AgencySelector';
@@ -43,6 +45,7 @@ const NonProductiveVisits = ({ user }: NonProductiveVisitsProps) => {
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
   
   const { toast } = useToast();
+  const shopPresence = useShopPresence(user);
 
   const [formData, setFormData] = useState({
     reason: '',
@@ -69,7 +72,9 @@ const NonProductiveVisits = ({ user }: NonProductiveVisitsProps) => {
       // Paged: an unpaginated select stops at 1000 rows, so a superuser
       // (not filtered to one agency) silently lost customers off the end.
       const data = await fetchAllSupabaseRows<any>(() => {
-        let query = supabase.from('customers').select('*');
+        // Named columns, not `*`: the signature and photo columns are images and
+        // were most of the bytes; nothing on this screen shows them.
+        let query = supabase.from('customers').select('id, name, phone, secondary_phone, address, latitude, longitude, agency_id, created_at, created_by');
         if (selectedAgencyId) query = query.eq('agency_id', selectedAgencyId);
         return query.order('name', { ascending: true }).order('id');
       });
@@ -188,6 +193,13 @@ const NonProductiveVisits = ({ user }: NonProductiveVisitsProps) => {
       return;
     }
 
+    // Asked before the visit is written, so it cannot be answered afterwards.
+    const presence = await shopPresence.ask({
+      customerName: selectedCustomer?.name,
+      what: 'a non-productive visit',
+    });
+    if (!presence) return;
+
     try {
       setIsSubmitting(true);
       
@@ -208,13 +220,28 @@ const NonProductiveVisits = ({ user }: NonProductiveVisitsProps) => {
           latitude: gpsCoordinates.latitude,
           longitude: gpsCoordinates.longitude,
           created_by: user.id
-        }]);
+        }])
+        .select('id')
+        .single();
 
       if (error) throw error;
 
+      const recorded = await shopPresence.save(presence, {
+        documentType: 'non_productive_visit',
+        agencyId: selectedAgencyId || user.agencyId,
+        documentId: data?.id,
+        customerId: selectedCustomer?.id,
+        customerName: customerInfo,
+        latitude: gpsCoordinates.latitude,
+        longitude: gpsCoordinates.longitude,
+      });
+
       toast({
         title: "Success",
-        description: "Non-productive visit recorded successfully",
+        description: recorded.saved
+          ? "Non-productive visit recorded successfully"
+          : `Visit recorded, but the shop check was not saved: ${recorded.error}`,
+        variant: recorded.saved ? undefined : 'destructive',
       });
 
       // Reset form
@@ -505,6 +532,8 @@ const NonProductiveVisits = ({ user }: NonProductiveVisitsProps) => {
           )}
         </div>
       </div>
+
+      <ShopPresenceDialog {...shopPresence.dialogProps} />
     </div>
   );
 };

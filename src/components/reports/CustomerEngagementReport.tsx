@@ -140,7 +140,9 @@ const CustomerEngagementReport = ({ user, onBack }: CustomerEngagementReportProp
       // Paged: an unpaginated select stops at 1000 rows, so a superuser
       // (not filtered to one agency) silently lost customers off the end.
       const customersData = await fetchAllSupabaseRows<any>(() => {
-        let query = supabase.from('customers').select('*');
+        // Named columns, not `*`: the signature and photo columns are images and
+        // were most of the bytes; nothing on this screen shows them.
+        let query = supabase.from('customers').select('id, name, phone, secondary_phone, address, latitude, longitude, agency_id, created_at, created_by');
         if (selectedAgencyId) query = query.eq('agency_id', selectedAgencyId);
         return query.order('name').order('id');
       });
@@ -150,8 +152,6 @@ const CustomerEngagementReport = ({ user, onBack }: CustomerEngagementReportProp
         name: customer.name,
         phone: customer.phone,
         address: customer.address,
-        storefrontPhoto: customer.storefront_photo,
-        signature: customer.signature,
         gpsCoordinates: {
           latitude: customer.latitude,
           longitude: customer.longitude

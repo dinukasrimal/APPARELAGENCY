@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { User } from '@/types/auth';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -6,13 +6,13 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Droplet, Receipt, Fuel, Image as ImageIcon } from 'lucide-react';
+import { Droplet, Receipt, Fuel, Image as ImageIcon, Camera, Check } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { useToast } from '@/hooks/use-toast';
-import { uploadFile } from '@/utils/storage';
+import { uploadFile, base64ToBlob } from '@/utils/storage';
 import ImageModal from '@/components/ui/image-modal';
-import { useAgencies } from '@/hooks/useAgency';
-import { useAgencyFeatureAccess } from '@/hooks/useAgencyFeatureAccess';
+import { useUserFeatureAccess } from '@/hooks/useUserFeatureAccess';
+import InAppCamera from '@/components/camera/InAppCamera';
 
 interface FuelExpensesProps {
   user: User;
@@ -23,8 +23,12 @@ interface FuelRechargeRow {
   agency_id: string;
   user_id: string;
   odometer_km: number;
+  litres?: number | null;
+  amount?: number | null;
   bill_photo_url: string;
   bill_photo_path: string;
+  odometer_photo_url?: string | null;
+  odometer_photo_path?: string | null;
   occurred_at: string;
   notes?: string | null;
 }
@@ -41,20 +45,31 @@ interface AgencyExpenseRow {
   notes?: string | null;
 }
 
+interface ClaimantOption {
+  id: string;
+  name: string;
+  role: string;
+  agencyName: string | null;
+}
+
 const STORAGE_BUCKET = 'assets';
 
 const FuelExpenses = ({ user }: FuelExpensesProps) => {
   const { toast } = useToast();
-  const { agencies } = useAgencies();
-  const [selectedAgencyId, setSelectedAgencyId] = useState<string | null>(
-    user.role === 'superuser' ? null : user.agencyId || null
-  );
-  const { features } = useAgencyFeatureAccess(user.role === 'superuser' ? selectedAgencyId : user.agencyId);
+  // Granted to this person, so it no longer depends on which agency is in view.
+  const { features } = useUserFeatureAccess(user.id);
 
   const [fuelOdometer, setFuelOdometer] = useState('');
   const [fuelDate, setFuelDate] = useState('');
   const [fuelNotes, setFuelNotes] = useState('');
   const [fuelBillFile, setFuelBillFile] = useState<File | null>(null);
+  const [fuelLitres, setFuelLitres] = useState('');
+  const [fuelAmount, setFuelAmount] = useState('');
+  // The odometer photograph is the evidence for the reading typed above it, so
+  // it is captured in the app rather than chosen from the gallery: a file
+  // picker would let an old picture stand in for today's dial.
+  const [odometerPhoto, setOdometerPhoto] = useState<string | null>(null);
+  const [showOdometerCamera, setShowOdometerCamera] = useState(false);
 
   const [expenseCategory, setExpenseCategory] = useState('');
   const [expenseAmount, setExpenseAmount] = useState('');
@@ -73,14 +88,55 @@ const FuelExpenses = ({ user }: FuelExpensesProps) => {
   const expenseCategories = ['Lodging', 'Food', 'Others'];
 
   const canAccessModule = user.role === 'superuser' || features.enableFuelExpenses;
-  const activeAgencyId = useMemo(() => {
-    if (user.role === 'superuser') return selectedAgencyId;
-    return user.agencyId || null;
-  }, [selectedAgencyId, user]);
-  const disableActions = user.role === 'superuser' && !activeAgencyId;
+
+  // Head office reviews other people's claims, so they get to choose whose
+  // history is on screen. Everyone else only ever sees their own, which is
+  // enforced by row-level security rather than by hiding this control.
+  const canViewOthers = user.role === 'superuser';
+  const [viewUserId, setViewUserId] = useState(user.id);
+  const [people, setPeople] = useState<ClaimantOption[]>([]);
+  const viewingSelf = viewUserId === user.id;
+  const viewedPerson = people.find((p) => p.id === viewUserId);
+
+  // A fuel fill and a meal are claimed by a person, not by an agency, so there
+  // is nothing to choose here: the claim is filed against whoever is signed in,
+  // and the agency comes from their own profile purely so head office can total
+  // it up later. Anyone without an agency on their profile cannot claim.
+  const activeAgencyId = user.agencyId || null;
+  const disableActions = !activeAgencyId;
 
   useEffect(() => {
-    if (!canAccessModule || !activeAgencyId) {
+    if (!canViewOthers) return;
+
+    const fetchPeople = async () => {
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('id, name, role, agencies(name)')
+        .order('name');
+
+      if (error) {
+        console.error('Error loading the people list:', error);
+        return;
+      }
+
+      setPeople(
+        (data || []).map((row) => {
+          const agency = row.agencies as { name?: string } | null;
+          return {
+            id: row.id as string,
+            name: (row.name as string) || '(unnamed)',
+            role: (row.role as string) || '',
+            agencyName: agency?.name ?? null,
+          };
+        }),
+      );
+    };
+
+    void fetchPeople();
+  }, [canViewOthers]);
+
+  useEffect(() => {
+    if (!canAccessModule) {
       setFuelLogs([]);
       setExpenseLogs([]);
       setLoading(false);
@@ -94,7 +150,7 @@ const FuelExpenses = ({ user }: FuelExpensesProps) => {
         const { data: fuelData, error: fuelError } = await supabase
           .from('fuel_recharges')
           .select('*')
-          .eq('agency_id', activeAgencyId)
+          .eq('user_id', viewUserId)
           .order('occurred_at', { ascending: false });
 
         if (fuelError) throw fuelError;
@@ -102,7 +158,7 @@ const FuelExpenses = ({ user }: FuelExpensesProps) => {
         const { data: expenseData, error: expenseError } = await supabase
           .from('agency_expenses')
           .select('*')
-          .eq('agency_id', activeAgencyId)
+          .eq('user_id', viewUserId)
           .order('occurred_at', { ascending: false });
 
         if (expenseError) throw expenseError;
@@ -122,7 +178,7 @@ const FuelExpenses = ({ user }: FuelExpensesProps) => {
     };
 
     fetchLogs();
-  }, [activeAgencyId, canAccessModule, toast]);
+  }, [viewUserId, canAccessModule, toast]);
 
   const uploadReceipt = async (file: File, path: string) => {
     const extension = file.name.split('.').pop() || 'jpg';
@@ -147,8 +203,8 @@ const FuelExpenses = ({ user }: FuelExpensesProps) => {
   const handleFuelSubmit = async () => {
     if (!activeAgencyId) {
       toast({
-        title: 'Select an agency',
-        description: 'Please select an agency before logging fuel.',
+        title: 'No agency on your profile',
+        description: 'An agency has to be set on your profile before you can log fuel.',
         variant: 'destructive',
       });
       return;
@@ -173,6 +229,38 @@ const FuelExpenses = ({ user }: FuelExpensesProps) => {
       return;
     }
 
+    if (!odometerPhoto) {
+      toast({
+        title: 'Odometer photo required',
+        description: 'Take a photo of the odometer showing the reading you entered.',
+        variant: 'destructive',
+      });
+      return;
+    }
+
+    // Litres are what make kilometres per litre possible, so they are asked for
+    // rather than optional. A zero or negative figure is rejected by the column
+    // constraint anyway; catching it here gives a readable message.
+    const litresValue = Number(fuelLitres);
+    if (!litresValue || litresValue <= 0) {
+      toast({
+        title: 'Litres required',
+        description: 'Enter how many litres were put in.',
+        variant: 'destructive',
+      });
+      return;
+    }
+
+    const amountValue = fuelAmount === '' ? null : Number(fuelAmount);
+    if (amountValue !== null && (Number.isNaN(amountValue) || amountValue < 0)) {
+      toast({
+        title: 'Check the amount',
+        description: 'The amount paid cannot be negative.',
+        variant: 'destructive',
+      });
+      return;
+    }
+
     if (submitLockRef.current) return;
     submitLockRef.current = true;
     setIsSubmitting(true);
@@ -181,6 +269,17 @@ const FuelExpenses = ({ user }: FuelExpensesProps) => {
       const path = `agency-${activeAgencyId}/fuel`;
       const receipt = await uploadReceipt(fuelBillFile, path);
 
+      const odometerFileName = `odometer-${Date.now()}.jpg`;
+      const odometerUpload = await uploadFile({
+        bucket: STORAGE_BUCKET,
+        path,
+        file: base64ToBlob(odometerPhoto),
+        fileName: odometerFileName,
+      });
+      if (!odometerUpload.success || !odometerUpload.url) {
+        throw new Error(odometerUpload.error || 'Failed to upload the odometer photo');
+      }
+
       const { data, error } = await supabase
         .from('fuel_recharges')
         .insert([
@@ -188,8 +287,12 @@ const FuelExpenses = ({ user }: FuelExpensesProps) => {
             agency_id: activeAgencyId,
             user_id: user.id,
             odometer_km: odometerValue,
+            litres: litresValue,
+            amount: amountValue,
             bill_photo_url: receipt.url,
             bill_photo_path: receipt.path,
+            odometer_photo_url: odometerUpload.url,
+            odometer_photo_path: `${path}/${odometerFileName}`,
             occurred_at: fuelDate ? new Date(fuelDate).toISOString() : new Date().toISOString(),
             notes: fuelNotes || null,
           },
@@ -204,6 +307,9 @@ const FuelExpenses = ({ user }: FuelExpensesProps) => {
       setFuelDate('');
       setFuelNotes('');
       setFuelBillFile(null);
+      setFuelLitres('');
+      setFuelAmount('');
+      setOdometerPhoto(null);
 
       toast({
         title: 'Fuel logged',
@@ -225,8 +331,8 @@ const FuelExpenses = ({ user }: FuelExpensesProps) => {
   const handleExpenseSubmit = async () => {
     if (!activeAgencyId) {
       toast({
-        title: 'Select an agency',
-        description: 'Please select an agency before logging expenses.',
+        title: 'No agency on your profile',
+        description: 'An agency has to be set on your profile before you can log an expense.',
         variant: 'destructive',
       });
       return;
@@ -316,7 +422,8 @@ const FuelExpenses = ({ user }: FuelExpensesProps) => {
       <div className="p-6">
         <Card className="bg-white/90 border border-white/20 shadow-lg rounded-2xl">
           <CardContent className="p-8 text-center text-slate-600">
-            Fuel and expense tracking is not enabled for your agency.
+            Fuel and expense logging has not been enabled for you. Head office can turn it on
+            under User Features.
           </CardContent>
         </Card>
       </div>
@@ -325,27 +432,52 @@ const FuelExpenses = ({ user }: FuelExpensesProps) => {
 
   return (
     <div className="p-6 space-y-6">
-      {user.role === 'superuser' && (
+      {canViewOthers && (
         <Card className="bg-white/90 border border-white/20 shadow-lg rounded-2xl">
           <CardHeader>
-            <CardTitle className="text-lg font-semibold text-slate-800">Select Agency</CardTitle>
+            <CardTitle className="text-lg font-semibold text-slate-800">Whose claims</CardTitle>
           </CardHeader>
           <CardContent>
-            <Select value={selectedAgencyId || ''} onValueChange={(value) => setSelectedAgencyId(value)}>
-              <SelectTrigger className="w-72">
-                <SelectValue placeholder="Select an agency" />
+            <Select value={viewUserId} onValueChange={setViewUserId}>
+              <SelectTrigger className="w-80">
+                <SelectValue placeholder="Select a person" />
               </SelectTrigger>
               <SelectContent>
-                {agencies.map((agency) => (
-                  <SelectItem key={agency.id} value={agency.id}>
-                    {agency.name}
-                  </SelectItem>
-                ))}
+                <SelectItem value={user.id}>My own claims</SelectItem>
+                {people
+                  .filter((p) => p.id !== user.id)
+                  .map((p) => (
+                    <SelectItem key={p.id} value={p.id}>
+                      {p.name}
+                      {p.agencyName ? ` · ${p.agencyName}` : ''}
+                    </SelectItem>
+                  ))}
               </SelectContent>
             </Select>
-            {disableActions && (
-              <p className="mt-3 text-sm text-slate-500">Select an agency to log or view fuel and expenses.</p>
+            {!viewingSelf && (
+              <p className="mt-3 text-sm text-slate-600">
+                Showing what {viewedPerson?.name ?? 'this person'} claimed. A claim can only ever be
+                filed by the person making it, so the forms below stay on your own account.
+              </p>
             )}
+          </CardContent>
+        </Card>
+      )}
+
+      {!activeAgencyId && (
+        <Card className="border-amber-300 bg-amber-50/70 shadow-lg rounded-2xl">
+          <CardHeader>
+            <CardTitle className="text-lg font-semibold text-amber-900">
+              No agency on your profile
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="text-sm text-amber-900">
+            <p>
+              Fuel and expenses are claimed by a person and totalled up under their agency, so an
+              agency has to be set on your profile before you can log anything. Head office can set
+              it under User Management.
+            </p>
+            <p className="mt-2">Your own past claims, if any, are still listed below.</p>
           </CardContent>
         </Card>
       )}
@@ -367,6 +499,77 @@ const FuelExpenses = ({ user }: FuelExpensesProps) => {
                 value={fuelOdometer}
                 onChange={(e) => setFuelOdometer(e.target.value)}
               />
+            </div>
+
+            {/* Appears only once a reading has been typed, so the photo is
+                taken to back up a specific number rather than in the
+                abstract. */}
+            {Number(fuelOdometer) > 0 && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3">
+                <Label className="text-emerald-900">
+                  Odometer photo for {Number(fuelOdometer).toLocaleString()} km
+                </Label>
+                {odometerPhoto ? (
+                  <div className="mt-2 space-y-2">
+                    <img
+                      src={odometerPhoto}
+                      alt="Odometer reading"
+                      className="h-32 w-full rounded-lg border border-emerald-300 object-cover"
+                    />
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1 text-sm text-emerald-700">
+                        <Check className="h-4 w-4" /> Photo taken
+                      </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setShowOdometerCamera(true)}
+                      >
+                        Retake
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="mt-2 w-full border-emerald-300"
+                      onClick={() => setShowOdometerCamera(true)}
+                    >
+                      <Camera className="mr-2 h-4 w-4" />
+                      Take odometer photo
+                    </Button>
+                    <p className="mt-2 text-xs text-emerald-800">
+                      Required. Photograph the dial so the reading above can be checked.
+                    </p>
+                  </>
+                )}
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label>Litres</Label>
+                <Input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={fuelLitres}
+                  onChange={(e) => setFuelLitres(e.target.value)}
+                />
+              </div>
+              <div>
+                <Label>Amount paid (LKR)</Label>
+                <Input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={fuelAmount}
+                  onChange={(e) => setFuelAmount(e.target.value)}
+                />
+              </div>
             </div>
             <div>
               <Label>Date & Time</Label>
@@ -458,35 +661,63 @@ const FuelExpenses = ({ user }: FuelExpensesProps) => {
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-slate-800">
               <Droplet className="h-5 w-5 text-emerald-600" />
-              Fuel Logs
+              {viewingSelf ? 'My Fuel Logs' : `${viewedPerson?.name ?? 'Their'} — Fuel Logs`}
             </CardTitle>
           </CardHeader>
           <CardContent>
             {loading ? (
               <p className="text-slate-500">Loading...</p>
             ) : fuelLogs.length === 0 ? (
-              <p className="text-slate-500">No fuel logs found.</p>
+              <p className="text-slate-500">
+                {viewingSelf
+                  ? 'You have not logged any fuel yet.'
+                  : `${viewedPerson?.name ?? 'This person'} has not logged any fuel.`}
+              </p>
             ) : (
               <div className="space-y-3">
                 {fuelLogs.map((log) => (
                   <div key={log.id} className="flex items-center justify-between p-3 border rounded-xl">
                     <div>
-                      <p className="font-medium text-slate-800">{log.odometer_km} km</p>
+                      <p className="font-medium text-slate-800">
+                        {log.odometer_km.toLocaleString()} km
+                        {log.litres ? <span className="text-slate-600"> · {log.litres} L</span> : null}
+                        {log.amount ? (
+                          <span className="text-slate-600">
+                            {' '}
+                            · LKR {Number(log.amount).toLocaleString()}
+                          </span>
+                        ) : null}
+                      </p>
                       <p className="text-xs text-slate-500">
                         {new Date(log.occurred_at).toLocaleString()}
                       </p>
                     </div>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => {
-                        setImageModalUrl(log.bill_photo_url);
-                        setImageModalTitle('Fuel Bill');
-                      }}
-                    >
-                      <ImageIcon className="h-4 w-4 mr-1" />
-                      View
-                    </Button>
+                    <div className="flex gap-2">
+                      {log.odometer_photo_url && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            setImageModalUrl(log.odometer_photo_url as string);
+                            setImageModalTitle(`Odometer · ${log.odometer_km.toLocaleString()} km`);
+                          }}
+                        >
+                          <Camera className="h-4 w-4 mr-1" />
+                          Odometer
+                        </Button>
+                      )}
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setImageModalUrl(log.bill_photo_url);
+                          setImageModalTitle('Fuel Bill');
+                        }}
+                      >
+                        <ImageIcon className="h-4 w-4 mr-1" />
+                        Bill
+                      </Button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -498,14 +729,18 @@ const FuelExpenses = ({ user }: FuelExpensesProps) => {
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-slate-800">
               <Receipt className="h-5 w-5 text-blue-600" />
-              Expense Logs
+              {viewingSelf ? 'My Expense Logs' : `${viewedPerson?.name ?? 'Their'} — Expense Logs`}
             </CardTitle>
           </CardHeader>
           <CardContent>
             {loading ? (
               <p className="text-slate-500">Loading...</p>
             ) : expenseLogs.length === 0 ? (
-              <p className="text-slate-500">No expense logs found.</p>
+              <p className="text-slate-500">
+                {viewingSelf
+                  ? 'You have not logged any expenses yet.'
+                  : `${viewedPerson?.name ?? 'This person'} has not logged any expenses.`}
+              </p>
             ) : (
               <div className="space-y-3">
                 {expenseLogs.map((log) => (
@@ -534,6 +769,16 @@ const FuelExpenses = ({ user }: FuelExpensesProps) => {
           </CardContent>
         </Card>
       </div>
+
+      {showOdometerCamera && (
+        <InAppCamera
+          onPhotoTaken={(photo) => {
+            setOdometerPhoto(photo);
+            setShowOdometerCamera(false);
+          }}
+          onCancel={() => setShowOdometerCamera(false)}
+        />
+      )}
 
       <ImageModal
         isOpen={Boolean(imageModalUrl)}

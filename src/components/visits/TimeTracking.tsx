@@ -15,7 +15,7 @@ import { useToast } from '@/hooks/use-toast';
 import { Database } from '@/integrations/supabase/types';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useAgencies } from '@/hooks/useAgency';
-import { useAgencyFeatureAccess } from '@/hooks/useAgencyFeatureAccess';
+import { useUserFeatureAccess } from '@/hooks/useUserFeatureAccess';
 import { uploadFile } from '@/utils/storage';
 import ImageModal from '@/components/ui/image-modal';
 
@@ -71,7 +71,8 @@ const TimeTracking = ({ user }: TimeTrackingProps) => {
   const [selectedAgencyId, setSelectedAgencyId] = useState<string | null>(
     user.role === 'superuser' ? null : user.agencyId || null
   );
-  const { features } = useAgencyFeatureAccess(user.role === 'superuser' ? selectedAgencyId : user.agencyId);
+  // Granted to this person, so it no longer depends on which agency is in view.
+  const { features } = useUserFeatureAccess(user.id);
   const [odometerKm, setOdometerKm] = useState('');
   const [odometerPhoto, setOdometerPhoto] = useState<File | null>(null);
   const [odometerUploading, setOdometerUploading] = useState(false);

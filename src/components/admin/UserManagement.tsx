@@ -14,7 +14,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { adminCreateAuthUser, adminCreateAuthUserMinimal, adminGeneratePasswordResetLink, adminDeleteUser, isAdminAvailable } from '@/integrations/supabase/admin';
 import { useToast } from '@/hooks/use-toast';
 
-type UserRole = 'agency' | 'superuser' | 'agent' | 'area_manager';
+type UserRole = 'agency' | 'superuser' | 'agent' | 'area_manager' | 'sales_manager';
 
 interface UserProfile {
   id: string;
@@ -596,6 +596,7 @@ const UserManagement = ({ user }: UserManagementProps) => {
                       <SelectItem value="agent">Agent</SelectItem>
                       <SelectItem value="agency">Agency Manager</SelectItem>
                       <SelectItem value="area_manager">Area Manager</SelectItem>
+                      <SelectItem value="sales_manager">Sales Manager</SelectItem>
                       <SelectItem value="superuser">Superuser</SelectItem>
                     </SelectContent>
                   </Select>
@@ -1018,6 +1019,7 @@ const EditUserForm = ({ user, agencies, onSave, onCancel }: EditUserFormProps) =
             <SelectItem value="agent">Agent</SelectItem>
             <SelectItem value="agency">Agency Manager</SelectItem>
             <SelectItem value="area_manager">Area Manager</SelectItem>
+            <SelectItem value="sales_manager">Sales Manager</SelectItem>
             <SelectItem value="superuser">Superuser</SelectItem>
           </SelectContent>
         </Select>

@@ -60,6 +60,7 @@ import { Label } from '@/components/ui/label';
 import AgencySelector from '@/components/common/AgencySelector';
 import { chunkArray, fetchAllSupabaseRows } from '@/utils/supabasePagination';
 import { getDisplayInvoiceNumber } from '@/utils/invoiceNumber';
+import { groupBy } from '@/utils/groupBy';
 
 interface SalesOrdersProps {
   user: User;
@@ -119,7 +120,8 @@ const SalesOrders = ({ user }: SalesOrdersProps) => {
 
   // Head office and area managers both work in more than one agency, so both
   // have to say which one before the screen can show or create anything.
-  const worksAcrossAgencies = user.role === 'superuser' || user.role === 'area_manager';
+  const worksAcrossAgencies =
+    user.role === 'superuser' || user.role === 'area_manager' || user.role === 'sales_manager';
 
   const fetchData = useCallback(async () => {
     const cacheKey = `${user.id}:${user.agencyId}:${selectedAgencyId}`;
@@ -166,12 +168,17 @@ const SalesOrders = ({ user }: SalesOrdersProps) => {
       const buildCustomersQuery = () => {
         let query = supabase
           .from('customers')
+          // No storefront_photo or signature: this list only feeds customer
+          // pickers and names. Those two columns were ~27 MB across every
+          // agency's customers, downloaded on each open of this screen.
           .select(`
             id, name, phone, address, agency_id, latitude, longitude,
-            storefront_photo, signature, created_at, created_by
+            created_at, created_by
           `);
         if (user.role === 'agent') {
-          query = query.eq('created_by', user.id);
+          // Their own customers: ones they added, and ones a manager added
+          // and assigned to them.
+          query = query.or(`created_by.eq.${user.id},assigned_to.eq.${user.id}`);
         } else if (user.role === 'agency') {
           query = query.eq('agency_id', user.agencyId);
         } else if (worksAcrossAgencies && selectedAgencyId) {
@@ -285,9 +292,14 @@ const SalesOrders = ({ user }: SalesOrdersProps) => {
 
       console.time('[Sales] JS transform + DFS');
 
+      // Index the lines by order once. Filtering the whole line list for
+      // every order was orders x lines comparisons -- 1,000 x 14,000 for
+      // head office -- which is what froze this screen on phones.
+      const itemsByOrder = groupBy(itemsData || [], item => item.sales_order_id);
+
       // Transform orders with items
       const transformedOrders: SalesOrder[] = (ordersData || []).map(order => {
-        const allOrderItems = (itemsData || []).filter(item => item.sales_order_id === order.id);
+        const allOrderItems = itemsByOrder.get(order.id) || [];
         const trimmedItems = selectItemsClosestToSubtotal(allOrderItems, Number(order.subtotal));
         
         return {
@@ -349,8 +361,6 @@ const SalesOrders = ({ user }: SalesOrdersProps) => {
           latitude: customer.latitude || 0,
           longitude: customer.longitude || 0
         },
-        storefrontPhoto: customer.storefront_photo,
-        signature: customer.signature,
         createdAt: new Date(customer.created_at),
         createdBy: customer.created_by
       }));
@@ -379,8 +389,9 @@ const SalesOrders = ({ user }: SalesOrdersProps) => {
 
       // Transform returns with items (show even if no invoice is linked yet)
       const customerReturns = (returnsData || []).filter(ret => ret.customer_id);
+      const returnItemsByReturn = groupBy(returnItemsData || [], (item: any) => item.return_id);
       const transformedReturns: Return[] = customerReturns.map(ret => {
-        const items = (returnItemsData || []).filter((item: any) => item.return_id === ret.id);
+        const items = returnItemsByReturn.get(ret.id) || [];
 
         // Derive status: if DB status missing but processed_at exists, treat as processed
         const derivedStatus = (ret.status as Return['status']) || (ret.processed_at ? 'processed' : 'pending');
@@ -461,7 +472,7 @@ const SalesOrders = ({ user }: SalesOrdersProps) => {
         .select(`
           id, invoice_number, sales_order_id, customer_id, customer_name, agency_id,
           subtotal, discount_amount, total, latitude, longitude,
-          signature, created_at, created_by,
+          created_at, created_by,
           cancelled_at, cancelled_by, cancellation_reason
         `, { count: 'exact' });
       if (user.role === 'agent') {
@@ -553,9 +564,11 @@ const SalesOrders = ({ user }: SalesOrdersProps) => {
           }
         });
 
+        const invoiceItemsByInvoice = groupBy(invoiceItemsData, (item: any) => item.invoice_id);
+        const agencyById = new Map(agenciesData.map((ag: any) => [ag.id, ag]));
         const transformedInvoices: Invoice[] = invoicesData.map((invoice: any, index: number) => {
-          const invoiceItems = invoiceItemsData.filter((item: any) => item.invoice_id === invoice.id);
-          const agency = agenciesData.find((ag: any) => ag.id === invoice.agency_id);
+          const invoiceItems = invoiceItemsByInvoice.get(invoice.id) || [];
+          const agency = agencyById.get(invoice.agency_id);
           const allocated = allocationTotals[invoice.id] || 0;
           // A cancelled bill owes nothing, whatever was allocated against it.
           const outstanding = invoice.cancelled_at ? 0 : Math.max(
@@ -587,7 +600,6 @@ const SalesOrders = ({ user }: SalesOrdersProps) => {
             cancelledAt: invoice.cancelled_at ? new Date(invoice.cancelled_at) : undefined,
             cancellationReason: invoice.cancellation_reason || undefined,
             gpsCoordinates: { latitude: invoice.latitude || 0, longitude: invoice.longitude || 0 },
-            signature: invoice.signature,
             createdAt: new Date(invoice.created_at),
             createdBy: invoice.created_by
           };

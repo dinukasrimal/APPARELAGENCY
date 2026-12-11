@@ -14,7 +14,8 @@ import { supabase } from '@/integrations/supabase/client';
 import { useToast } from '@/hooks/use-toast';
 import LeafletMap from '@/components/dashboard/LeafletMap';
 import ImageModal from '@/components/ui/image-modal';
-import { fetchAllSupabaseRows } from '@/utils/supabasePagination';
+import { thumbnailUrl } from '@/utils/imageUrl';
+import { chunkArray, fetchAllSupabaseRows } from '@/utils/supabasePagination';
 import { isWithinSriLanka } from '@/utils/geoBounds';
 
 interface DailyLogEntry {
@@ -33,6 +34,10 @@ interface DailyLogEntry {
   userName?: string;
   orderNumber?: number;
   storefrontPhoto?: string;
+  /** The "are you at the shop?" answer recorded against this activity. */
+  inShop?: boolean;
+  /** The product-rack photo taken when the answer was yes. */
+  rackPhoto?: string;
   amount?: number;
   salesOrderId?: string;         // set on invoices/deliveries traced back to a sales order
   salesOrderAmount?: number;     // that sales order's total (shown on the invoice entry)
@@ -471,7 +476,38 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
       invoiceItemsByInvoice.set(i.invoice_id, list);
     });
 
+    // Shop-presence checks, matched to the activity they were asked for. The
+    // ids are looked up in bulk rather than per entry; the log can hold several
+    // hundred rows on a busy day.
+    const checkableIds = entries
+      .filter(e => e.type === 'sales_order' || e.type === 'non_productive'
+        || e.type === 'collection' || e.type === 'delivery')
+      .map(e => e.id);
+    const presenceByDocument = new Map<string, { in_shop: boolean; rack_photo: string | null }>();
+    if (checkableIds.length > 0) {
+      const presenceRows = (await Promise.all(
+        chunkArray(checkableIds, 200).map(chunk =>
+          fetchAllSupabaseRows<{ document_id: string | null; in_shop: boolean; rack_photo: string | null }>(
+            () => supabase.from('shop_presence_checks')
+              .select('document_id, in_shop, rack_photo')
+              .in('document_id', chunk)
+          ))
+      )).flat();
+      presenceRows.forEach(row => {
+        if (row.document_id) {
+          presenceByDocument.set(row.document_id, {
+            in_shop: row.in_shop, rack_photo: row.rack_photo,
+          });
+        }
+      });
+    }
+
     entries.forEach((e) => {
+      const presence = presenceByDocument.get(e.id);
+      if (presence) {
+        e.inShop = presence.in_shop;
+        e.rackPhoto = presence.rack_photo ?? undefined;
+      }
       if (!e.storefrontPhoto) {
         const p = photoByName.get(norm(e.name));
         if (p) e.storefrontPhoto = p;
@@ -1526,7 +1562,8 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
                                 onClick={(e) => { e.stopPropagation(); handleImageClick(entry.storefrontPhoto!, entry.name, entry.type); }}
                               >
                                 <img
-                                  src={entry.storefrontPhoto}
+                                  src={thumbnailUrl(entry.storefrontPhoto, 48)}
+                                  loading="lazy"
                                   alt={`${entry.name} storefront`}
                                   className="w-10 h-10 object-cover rounded border-2 border-gray-200 group-hover:border-blue-400 transition-colors"
                                 />
@@ -1535,7 +1572,24 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
                                 </div>
                               </div>
                             )}
-                            
+                            {/* Product rack photo, when the person said they were in the shop */}
+                            {entry.rackPhoto && (
+                              <div
+                                className="relative cursor-pointer group flex-shrink-0"
+                                onClick={(e) => { e.stopPropagation(); handleImageClick(entry.rackPhoto!, `${entry.name} — our rack`, entry.type); }}
+                              >
+                                <img
+                                  src={thumbnailUrl(entry.rackPhoto, 48)}
+                                  loading="lazy"
+                                  alt={`${entry.name} product rack`}
+                                  className="w-10 h-10 object-cover rounded border-2 border-emerald-300 group-hover:border-emerald-500 transition-colors"
+                                />
+                                <div className="absolute inset-0 bg-black bg-opacity-0 group-hover:bg-opacity-20 rounded transition-all flex items-center justify-center">
+                                  <ImageIcon className="h-3 w-3 text-white opacity-0 group-hover:opacity-100 transition-opacity" />
+                                </div>
+                              </div>
+                            )}
+
                             <div className="flex-1">
                               <div className="flex items-center gap-2 mb-1">
                                 <h4 className="font-medium text-sm">{entry.name}</h4>
@@ -1545,6 +1599,16 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
                                 {entry.storefrontPhoto && (
                                   <Badge variant="secondary" className="text-xs">
                                     📷 Photo
+                                  </Badge>
+                                )}
+                                {entry.inShop === true && (
+                                  <Badge className="bg-emerald-600 text-xs hover:bg-emerald-600">
+                                    🏪 In shop
+                                  </Badge>
+                                )}
+                                {entry.inShop === false && (
+                                  <Badge variant="outline" className="text-xs text-muted-foreground">
+                                    Not in shop
                                   </Badge>
                                 )}
                               </div>
@@ -1732,9 +1796,28 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
                           onClick={(e) => { e.stopPropagation(); handleImageClick(entry.storefrontPhoto!, entry.name, entry.type); }}
                         >
                           <img
-                            src={entry.storefrontPhoto}
+                            src={thumbnailUrl(entry.storefrontPhoto, 48)}
+                                  loading="lazy"
                             alt={`${entry.name} storefront`}
                             className="w-12 h-12 object-cover rounded border-2 border-gray-200 group-hover:border-blue-400 transition-colors"
+                          />
+                          <div className="absolute inset-0 bg-black bg-opacity-0 group-hover:bg-opacity-20 rounded transition-all flex items-center justify-center">
+                            <ImageIcon className="h-4 w-4 text-white opacity-0 group-hover:opacity-100 transition-opacity" />
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Product rack photo, taken when the person said they were in the shop */}
+                      {entry.rackPhoto && (
+                        <div
+                          className="relative cursor-pointer group flex-shrink-0"
+                          onClick={(e) => { e.stopPropagation(); handleImageClick(entry.rackPhoto!, `${entry.name} — our rack`, entry.type); }}
+                        >
+                          <img
+                            src={thumbnailUrl(entry.rackPhoto, 48)}
+                                  loading="lazy"
+                            alt={`${entry.name} product rack`}
+                            className="w-12 h-12 object-cover rounded border-2 border-emerald-300 group-hover:border-emerald-500 transition-colors"
                           />
                           <div className="absolute inset-0 bg-black bg-opacity-0 group-hover:bg-opacity-20 rounded transition-all flex items-center justify-center">
                             <ImageIcon className="h-4 w-4 text-white opacity-0 group-hover:opacity-100 transition-opacity" />
@@ -1751,6 +1834,16 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
                           {entry.storefrontPhoto && (
                             <Badge variant="secondary" className="text-xs">
                               📷 Photo
+                            </Badge>
+                          )}
+                          {entry.inShop === true && (
+                            <Badge className="bg-emerald-600 text-xs hover:bg-emerald-600">
+                              🏪 In shop
+                            </Badge>
+                          )}
+                          {entry.inShop === false && (
+                            <Badge variant="outline" className="text-xs text-muted-foreground">
+                              Not in shop
                             </Badge>
                           )}
                         </div>

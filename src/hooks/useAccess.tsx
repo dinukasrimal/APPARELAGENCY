@@ -33,6 +33,21 @@ export interface AccessState {
 
 const AccessContext = createContext<AccessState | null>(null);
 
+/**
+ * Roles whose agencies come from an allocation rather than from their own
+ * profile. A sales manager is allocated agencies exactly as an area manager
+ * is -- the database has always honoured it, since the allocation check is
+ * role-blind -- so the client must load it for them too.
+ */
+const ALLOCATED_ROLES = ['area_manager', 'sales_manager'];
+
+const isAllocatedRole = (role?: string | null) => !!role && ALLOCATED_ROLES.includes(role);
+
+const loadAllocations = (user: User | null) =>
+  isAllocatedRole(user?.role) && user
+    ? supabase.from('area_manager_agencies').select('agency_id').eq('user_id', user.id)
+    : Promise.resolve({ data: [] as Array<{ agency_id: string }>, error: null });
+
 const buildAccess = (
   user: User | null,
   allocatedAgencyIds: string[],
@@ -42,16 +57,19 @@ const buildAccess = (
 ): AccessState => {
   const isSuperuser = user?.role === 'superuser';
   const isAreaManager = user?.role === 'area_manager';
+  const worksFromAllocation = isAllocatedRole(user?.role);
 
-  const agencyIds = isAreaManager
-    ? allocatedAgencyIds
+  // An allocated role falls back to their own agency when nothing has been
+  // allocated yet, so a newly created sales manager is not locked out.
+  const agencyIds = worksFromAllocation
+    ? (allocatedAgencyIds.length > 0 ? allocatedAgencyIds : user?.agencyId ? [user.agencyId] : [])
     : user?.agencyId ? [user.agencyId] : [];
 
   return {
     agencyIds,
     isSuperuser,
     isAreaManager,
-    worksAcrossAgencies: isSuperuser || isAreaManager,
+    worksAcrossAgencies: isSuperuser || worksFromAllocation,
     loading,
     refresh,
     // Head office is never blocked; everyone else is what the table says.
@@ -80,9 +98,7 @@ export const AccessProvider = ({ user, children }: { user: User | null; children
     setLoading(true);
     try {
       const [allocations, rolePermissions] = await Promise.all([
-        user.role === 'area_manager'
-          ? supabase.from('area_manager_agencies').select('agency_id').eq('user_id', user.id)
-          : Promise.resolve({ data: [] as Array<{ agency_id: string }>, error: null }),
+        loadAllocations(user),
         supabase.from('role_permissions').select('permission, allowed').eq('role', user.role as UserRole),
       ]);
 
@@ -122,9 +138,7 @@ export const useAccess = (user?: User | null): AccessState => {
   const loadStandalone = useCallback(async () => {
     if (fromContext || !user) return;
     const [allocations, rolePermissions] = await Promise.all([
-      user.role === 'area_manager'
-        ? supabase.from('area_manager_agencies').select('agency_id').eq('user_id', user.id)
-        : Promise.resolve({ data: [] as Array<{ agency_id: string }>, error: null }),
+      loadAllocations(user),
       supabase.from('role_permissions').select('permission, allowed').eq('role', user.role as UserRole),
     ]);
     const map: Record<string, boolean> = {};
