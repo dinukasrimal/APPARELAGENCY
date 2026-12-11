@@ -6,7 +6,9 @@ import { useToast } from '@/hooks/use-toast';
 import { Capacitor } from '@capacitor/core';
 import companyLogo from '../../../assets/icon.png';
 import { supabase } from '@/integrations/supabase/client';
-import { generateDotMatrixBlob, generatePlainTextInvoice } from '@/services/invoice-pdf.service';
+import { generateDotMatrixBlob, generatePlainTextInvoice, type VatPrintInfo } from '@/services/invoice-pdf.service';
+import { loadVatPrintInfo } from '@/services/vat.service';
+import { DEFAULT_BRANDING, loadInvoiceBranding, type InvoiceBranding } from '@/services/invoice-branding.service';
 
 interface PrintableInvoiceProps {
   invoice: Invoice;
@@ -19,6 +21,29 @@ const PrintableInvoice = ({ invoice, salesOrder, onClose }: PrintableInvoiceProp
   const [invoiceItems, setInvoiceItems] = useState<InvoiceItem[]>(invoice.items || []);
   const [isLoadingItems, setIsLoadingItems] = useState(false);
   const [customerAddress, setCustomerAddress] = useState<string>(invoice.customerAddress || '');
+  // Set when this invoice is a tax invoice; every print below then becomes one.
+  const [vat, setVat] = useState<VatPrintInfo | undefined>(undefined);
+  // The company header from Invoice Header settings.
+  const [brand, setBrand] = useState<InvoiceBranding>(DEFAULT_BRANDING);
+  useEffect(() => {
+    let alive = true;
+    void loadInvoiceBranding().then((b) => { if (alive) setBrand(b); });
+    return () => { alive = false; };
+  }, []);
+  const logoSrc = brand.logoUrl || companyLogo;
+
+  useEffect(() => {
+    let alive = true;
+    loadVatPrintInfo(invoice.id)
+      .then((v) => { if (alive) setVat(v); })
+      .catch(() => { if (alive) setVat(undefined); });
+    return () => { alive = false; };
+  }, [invoice.id]);
+
+  const money2 = (n: number) =>
+    n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const esc = (t?: string) =>
+    String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
   useEffect(() => {
     let isMounted = true;
@@ -140,7 +165,7 @@ const PrintableInvoice = ({ invoice, salesOrder, onClose }: PrintableInvoiceProp
         });
 
         await Share.share({
-          title: `Invoice ${invoice.invoiceNumber}`,
+          title: `${vat ? 'Tax Invoice' : 'Invoice'} ${vat?.number ?? invoice.invoiceNumber}`,
           text: `Invoice ${invoice.invoiceNumber} for ${invoice.customerName}`,
           files: [writeResult.uri],
           dialogTitle: 'Share Invoice PDF',
@@ -168,7 +193,7 @@ const PrintableInvoice = ({ invoice, salesOrder, onClose }: PrintableInvoiceProp
         <html>
         <head>
           <meta charset="utf-8">
-          <title>Invoice ${invoice.invoiceNumber}</title>
+          <title>${vat ? 'Tax Invoice ' + esc(vat.number) : 'Invoice ' + invoice.invoiceNumber}</title>
           <style>
             * { box-sizing: border-box; }
             body {
@@ -290,31 +315,48 @@ const PrintableInvoice = ({ invoice, salesOrder, onClose }: PrintableInvoiceProp
           <div class="invoice-container">
             <div class="header">
               <div class="header-left">
-                <img src="${companyLogo}" alt="DAG Clothing Logo" class="company-logo" />
+                <img src="${logoSrc}" alt="Logo" class="company-logo" />
                 <div class="company-details">
-                  <div class="company-name">DAG Clothing Pvt Ltd</div>
-                  <div>Dag clothing Pvt Ltd Kandamuduna Thalalla Matara</div>
+                  ${vat ? `
+                  <div class="company-name">${esc(vat.supplier.name)}</div>
+                  <div>${esc((vat.supplier.address || '').replace(/\s*\n\s*/g, ', '))}</div>
+                  <div><strong>VAT Reg. No:</strong> ${esc(vat.supplier.vatNo)}${vat.supplier.tin ? ` &nbsp; <strong>TIN:</strong> ${esc(vat.supplier.tin)}` : ''}${vat.supplier.brn ? ` &nbsp; <strong>BRN:</strong> ${esc(vat.supplier.brn)}` : ''}</div>
+                  ` : `
+                  <div class="company-name">${esc(brand.companyName)}</div>
+                  ${brand.address ? `<div>${esc(brand.address).replace(/\n/g, ', ')}</div>` : ''}
+                  `}
                 </div>
               </div>
               <div class="header-right">
-                <div>Phone: 0412259525</div>
-                <div>Email: order@dag-apparel.com</div>
-                <div>Website: www.dag.lk</div>
+                ${vat ? '' : `
+                ${brand.phone ? `<div>Phone: ${esc(brand.phone)}</div>` : ''}
+                ${brand.email ? `<div>Email: ${esc(brand.email)}</div>` : ''}
+                ${brand.website ? `<div>Website: ${esc(brand.website)}</div>` : ''}
+                `}
               </div>
             </div>
             
             <div class="invoice-details">
               <div>
-                <h2 style="margin: 0 0 15px 0; font-size: 18px;">INVOICE</h2>
-                <div><strong>Invoice Number:</strong> ${invoice.invoiceNumber}</div>
+                <h2 style="margin: 0 0 15px 0; font-size: 18px;">${vat ? 'TAX INVOICE' : 'INVOICE'}</h2>
+                ${vat
+                  ? `<div><strong>Tax Invoice No:</strong> ${esc(vat.number)}</div><div><strong>Our Ref:</strong> ${invoice.invoiceNumber}</div>`
+                  : `<div><strong>Invoice Number:</strong> ${invoice.invoiceNumber}</div>`}
                 <div><strong>Date:</strong> ${invoice.createdAt.toLocaleDateString()}</div>
                 ${invoice.salesOrderId ? `<div><strong>Sales Order:</strong> ${invoice.salesOrderId}</div>` : ''}
                 <div><strong>Agency:</strong> ${invoice.agencyName}</div>
               </div>
               <div>
                 <h3 style="margin: 0 0 10px 0; font-size: 14px;">Bill To:</h3>
+                ${vat ? `
+                <div><strong>${esc(vat.customer.name)}</strong></div>
+                ${vat.customer.address ? `<div style="color:#666">${esc(vat.customer.address).replace(/\n/g, '<br>')}</div>` : ''}
+                <div><strong>VAT Reg. No:</strong> ${esc(vat.customer.vatNo)}</div>
+                ${vat.customer.brn ? `<div><strong>BRN:</strong> ${esc(vat.customer.brn)}</div>` : ''}
+                ` : `
                 <div><strong>${invoice.customerName}</strong></div>
                 ${customerAddress ? `<div style="color:#666">${customerAddress}</div>` : ''}
+                `}
               </div>
             </div>
             
@@ -355,12 +397,17 @@ const PrintableInvoice = ({ invoice, salesOrder, onClose }: PrintableInvoiceProp
                   <td>LKR ${invoice.subtotal.toLocaleString()}</td>
                 </tr>
                 ${invoice.discountAmount > 0 ? `<tr style="color: green;"><td>Discount:</td><td>-LKR ${invoice.discountAmount.toLocaleString()}</td></tr>` : ''}
+                ${vat ? `
+                <tr><td>Value excl. VAT:</td><td>LKR ${money2(vat.taxable)}</td></tr>
+                <tr><td>VAT @ ${vat.rate}%:</td><td>LKR ${money2(vat.vatAmount)}</td></tr>
+                ` : ''}
                 <tr class="total-row">
-                  <td>Total Amount:</td>
+                  <td>${vat ? 'Total incl. VAT:' : 'Total Amount:'}</td>
                   <td>LKR ${invoice.total.toLocaleString()}</td>
                 </tr>
               </table>
             </div>
+            ${vat?.footerNote ? `<div style="font-size:11px;margin-bottom:10px">${esc(vat.footerNote)}</div>` : ''}
 
             <div style="display:flex;justify-content:space-between;margin-top:24px;padding-top:16px;border-top:1px solid #ddd">
               <div style="width:42%">
@@ -420,6 +467,8 @@ const PrintableInvoice = ({ invoice, salesOrder, onClose }: PrintableInvoiceProp
   const handleDotMatrixPDF = async () => {
     try {
       const data = {
+        vat,
+        branding: brand,
         invoiceId: invoice.id,
         invoiceNumber: invoice.invoiceNumber || invoice.id,
         salesOrderId: invoice.salesOrderId,
@@ -478,6 +527,8 @@ const PrintableInvoice = ({ invoice, salesOrder, onClose }: PrintableInvoiceProp
   const handlePlainTextPrint = async () => {
     try {
       const textData = {
+        vat,
+        branding: brand,
         invoiceId: invoice.id,
         invoiceNumber: invoice.invoiceNumber || invoice.id,
         salesOrderId: invoice.salesOrderId,
@@ -660,25 +711,50 @@ const PrintableInvoice = ({ invoice, salesOrder, onClose }: PrintableInvoiceProp
         {/* Company Header */}
         <div className="border-b pb-3 mb-5 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <img src={companyLogo} alt="DAG Clothing Logo" className="h-12 w-auto" />
-            <div className="leading-tight">
-              <h1 className="text-2xl font-bold text-gray-800">DAG Clothing Pvt Ltd</h1>
-              <p className="text-gray-600 text-sm">Dag clothing Pvt Ltd Kandamuduna Thalalla Matara</p>
+            <img src={logoSrc} alt="Logo" className="h-12 w-auto" />
+            {vat ? (
+              <div className="leading-tight">
+                <h1 className="text-2xl font-bold text-gray-800">{vat.supplier.name}</h1>
+                {vat.supplier.address && (
+                  <p className="text-gray-600 text-sm">{vat.supplier.address.replace(/\s*\n\s*/g, ', ')}</p>
+                )}
+                <p className="text-gray-700 text-sm">
+                  <span className="font-semibold">VAT Reg. No:</span> {vat.supplier.vatNo}
+                  {vat.supplier.tin && <> · <span className="font-semibold">TIN:</span> {vat.supplier.tin}</>}
+                  {vat.supplier.brn && <> · <span className="font-semibold">BRN:</span> {vat.supplier.brn}</>}
+                </p>
+              </div>
+            ) : (
+              <div className="leading-tight">
+                <h1 className="text-2xl font-bold text-gray-800">{brand.companyName}</h1>
+                {brand.address && (
+                  <p className="text-gray-600 text-sm">{brand.address.replace(/\s*\n\s*/g, ', ')}</p>
+                )}
+              </div>
+            )}
+          </div>
+          {!vat && (
+            <div className="text-gray-600 text-sm space-y-1 text-right leading-tight">
+              {brand.phone && <p>Phone: {brand.phone}</p>}
+              {brand.email && <p>Email: {brand.email}</p>}
+              {brand.website && <p>Website: {brand.website}</p>}
             </div>
-          </div>
-          <div className="text-gray-600 text-sm space-y-1 text-right leading-tight">
-            <p>Phone: 0412259525</p>
-            <p>Email: order@dag-apparel.com</p>
-            <p>Website: www.dag.lk</p>
-          </div>
+          )}
         </div>
 
         {/* Invoice Header */}
         <div className="grid grid-cols-2 gap-6 mb-6">
           <div>
-            <h2 className="text-2xl font-bold text-gray-800 mb-4">INVOICE</h2>
+            <h2 className="text-2xl font-bold text-gray-800 mb-4">{vat ? 'TAX INVOICE' : 'INVOICE'}</h2>
             <div className="space-y-2">
-              <p><span className="font-semibold">Invoice Number:</span> {invoice.invoiceNumber}</p>
+              {vat ? (
+                <>
+                  <p><span className="font-semibold">Tax Invoice No:</span> {vat.number}</p>
+                  <p><span className="font-semibold">Our Ref:</span> {invoice.invoiceNumber}</p>
+                </>
+              ) : (
+                <p><span className="font-semibold">Invoice Number:</span> {invoice.invoiceNumber}</p>
+              )}
               <p><span className="font-semibold">Date:</span> {invoice.createdAt.toLocaleDateString()}</p>
               {invoice.salesOrderId && (
                 <p><span className="font-semibold">Sales Order:</span> {invoice.salesOrderId}</p>
@@ -688,10 +764,21 @@ const PrintableInvoice = ({ invoice, salesOrder, onClose }: PrintableInvoiceProp
           </div>
           <div>
             <h3 className="text-lg font-semibold text-gray-800 mb-2">Bill To:</h3>
-            <div className="space-y-1">
-              <p className="font-semibold">{invoice.customerName}</p>
-              {customerAddress && <p className="text-gray-600">{customerAddress}</p>}
-            </div>
+            {vat ? (
+              <div className="space-y-1">
+                <p className="font-semibold">{vat.customer.name}</p>
+                {vat.customer.address && (
+                  <p className="text-gray-600 whitespace-pre-line">{vat.customer.address}</p>
+                )}
+                <p><span className="font-semibold">VAT Reg. No:</span> {vat.customer.vatNo}</p>
+                {vat.customer.brn && <p><span className="font-semibold">BRN:</span> {vat.customer.brn}</p>}
+              </div>
+            ) : (
+              <div className="space-y-1">
+                <p className="font-semibold">{invoice.customerName}</p>
+                {customerAddress && <p className="text-gray-600">{customerAddress}</p>}
+              </div>
+            )}
           </div>
         </div>
 
@@ -749,13 +836,26 @@ const PrintableInvoice = ({ invoice, salesOrder, onClose }: PrintableInvoiceProp
                   <span>-LKR {invoice.discountAmount.toLocaleString()}</span>
                 </div>
               )}
+              {vat && (
+                <>
+                  <div className="flex justify-between py-1">
+                    <span>Value excl. VAT:</span>
+                    <span>LKR {money2(vat.taxable)}</span>
+                  </div>
+                  <div className="flex justify-between py-1">
+                    <span>VAT @ {vat.rate}%:</span>
+                    <span>LKR {money2(vat.vatAmount)}</span>
+                  </div>
+                </>
+              )}
               <div className="flex justify-between py-2 text-lg font-bold border-t border-gray-300">
-                <span>Total Amount:</span>
+                <span>{vat ? 'Total incl. VAT:' : 'Total Amount:'}</span>
                 <span>LKR {invoice.total.toLocaleString()}</span>
               </div>
             </div>
           </div>
         </div>
+        {vat?.footerNote && <p className="text-xs text-gray-600 mb-4">{vat.footerNote}</p>}
 
         {/* Signature block */}
         <div className="flex justify-between mt-6 pt-4 border-t border-gray-200">

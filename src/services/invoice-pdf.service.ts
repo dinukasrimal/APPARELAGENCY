@@ -1,4 +1,5 @@
 import { supabase } from '@/integrations/supabase/client';
+import { DEFAULT_BRANDING, loadInvoiceBranding, type InvoiceBranding } from '@/services/invoice-branding.service';
 
 type LineItem = {
   productName: string;
@@ -9,7 +10,41 @@ type LineItem = {
   total: number;
 };
 
+/**
+ * What a tax invoice prints on top of an ordinary invoice. Taken from the
+ * snapshot stored on the invoice when it was issued, so a later change to the
+ * company's or the customer's details never rewrites a document already given.
+ */
+export interface VatPrintInfo {
+  number: string;
+  rate: number;
+  taxable: number;
+  vatAmount: number;
+  pricesIncludeVat: boolean;
+  supplier: {
+    name: string;
+    tradeName?: string;
+    address?: string;
+    vatNo: string;
+    tin?: string;
+    brn?: string;
+    phone?: string;
+    email?: string;
+  };
+  customer: {
+    name: string;
+    address?: string;
+    vatNo: string;
+    brn?: string;
+    phone?: string;
+  };
+  footerNote?: string;
+}
+
 interface PdfData {
+  vat?: VatPrintInfo;
+  /** Company header for a non-tax document; loaded from settings when absent. */
+  branding?: InvoiceBranding;
   docId: string;
   docType: 'INVOICE' | 'SALES ORDER' | 'PURCHASE ORDER';
   docNumber: string;
@@ -26,11 +61,6 @@ interface PdfData {
   gpsLng?: number;
 }
 
-const COMPANY_NAME = 'DAG Clothing Pvt Ltd';
-const COMPANY_ADDRESS = 'Dag clothing Pvt Ltd Kandamuduna Thalalla Matara';
-const COMPANY_PHONE = '0412259525';
-const COMPANY_EMAIL = 'order@dag-apparel.com';
-const COMPANY_WEBSITE = 'www.dag.lk';
 const LOGO_URL = `${window.location.origin}/icon.png`;
 
 async function fetchAsBase64(url: string): Promise<string | null> {
@@ -46,9 +76,28 @@ async function fetchAsBase64(url: string): Promise<string | null> {
   }
 }
 
-async function fetchLogoBase64(): Promise<string | null> {
+/** Phone, email and web lines for the header, leaving out any not set. */
+function contactLines(brand: InvoiceBranding): string[] {
+  return [
+    brand.phone && `Phone: ${brand.phone}`,
+    brand.email && `Email: ${brand.email}`,
+    brand.website && `Web:   ${brand.website}`,
+  ].filter((l): l is string => !!l);
+}
+
+/** Draw a logo inside a square box, keeping its own proportions. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function addLogoFitted(doc: any, logo: string, x: number, y: number, box: number) {
+  const props = doc.getImageProperties(logo);
+  const ratio = props.width / props.height;
+  const w = ratio >= 1 ? box : box * ratio;
+  const h = ratio >= 1 ? box / ratio : box;
+  doc.addImage(logo, 'PNG', x, y + (box - h) / 2, w, h);
+}
+
+async function fetchLogoBase64(url: string = LOGO_URL): Promise<string | null> {
   try {
-    const res = await fetch(LOGO_URL);
+    const res = await fetch(url);
     const blob = await res.blob();
     return await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
@@ -122,22 +171,35 @@ async function buildPdf(data: PdfData): Promise<Blob | null> {
   let y = MT;
 
   // ── LOGO ────────────────────────────────────────────────────────────────
-  const logo = await fetchLogoBase64();
+  const brand = data.branding ?? await loadInvoiceBranding();
+  const logo = await fetchLogoBase64(brand.logoUrl || LOGO_URL);
   if (logo) {
-    try { doc.addImage(logo, 'PNG', ML, y, 18, 18); } catch (_) { /* skip if format unsupported */ }
+    try { addLogoFitted(doc, logo, ML, y, 18); } catch (_) { /* skip if format unsupported */ }
   }
 
+  const vat = data.vat;
   hv('bold', 14);
   rgb(33, 33, 33);
-  doc.text(COMPANY_NAME, ML + 22, y + 6);
+  doc.text(vat ? vat.supplier.name : brand.companyName, ML + 22, y + 6);
 
   hv('normal', 8.5);
   rgb(90, 90, 90);
-  doc.text(COMPANY_ADDRESS, ML + 22, y + 12);
+  if (vat) {
+    const supplierLines = [
+      (vat.supplier.address || '').replace(/\s*\n\s*/g, ', '),
+      `VAT Reg. No: ${vat.supplier.vatNo}` +
+        (vat.supplier.tin ? `   TIN: ${vat.supplier.tin}` : '') +
+        (vat.supplier.brn ? `   BRN: ${vat.supplier.brn}` : ''),
+    ].filter(Boolean);
+    supplierLines.forEach((line, i) => doc.text(line, ML + 22, y + 11 + i * 4.5));
+  } else if (brand.address) {
+    const addr = doc.splitTextToSize(brand.address.replace(/\s*\n\s*/g, ', '), CW * 0.6);
+    doc.text(addr.slice(0, 2), ML + 22, y + 12);
+  }
 
-  // Contact info — right aligned
+  // Contact info — right aligned (a tax invoice carries its own details instead)
   hv('normal', 8.5);
-  [`Phone: ${COMPANY_PHONE}`, `Email: ${COMPANY_EMAIL}`, `Web:   ${COMPANY_WEBSITE}`]
+  (vat ? [] : contactLines(brand))
     .forEach((line, i) => doc.text(line, PW - MR, y + 5 + i * 5, { align: 'right' }));
 
   rgb(33, 33, 33);
@@ -151,12 +213,13 @@ async function buildPdf(data: PdfData): Promise<Blob | null> {
 
   // ── DOC TYPE + META ─────────────────────────────────────────────────────
   hv('bold', 16);
-  doc.text(data.docType, ML, y);
+  doc.text(vat ? 'TAX INVOICE' : data.docType, ML, y);
   y += 7;
 
-  const numLabel = data.docType === 'INVOICE' ? 'Invoice No:' : data.docType === 'PURCHASE ORDER' ? 'PO Number:' : 'Order No:';
+  const numLabel = vat ? 'Tax Invoice No:' : data.docType === 'INVOICE' ? 'Invoice No:' : data.docType === 'PURCHASE ORDER' ? 'PO Number:' : 'Order No:';
   const metaRows: [string, string][] = [
-    [numLabel, data.docNumber],
+    [numLabel, vat ? vat.number : data.docNumber],
+    ...(vat ? [['Our Ref:', data.docNumber] as [string, string]] : []),
     ['Date:', data.date],
     ['Agency:', data.agencyName],
     ...(data.salesOrderId ? [['Sales Order:', data.salesOrderId] as [string, string]] : []),
@@ -177,15 +240,24 @@ async function buildPdf(data: PdfData): Promise<Blob | null> {
   hv('bold', 10); rgb(51, 51, 51);
   doc.text('Bill To:', billX, bY); bY += 5.5;
   hv('bold', 9.5);
-  doc.text(data.customerName, billX, bY);
-  if (data.customerAddress) {
-    bY += 5;
+  doc.text(vat ? vat.customer.name : data.customerName, billX, bY);
+  const billAddress = vat ? vat.customer.address : data.customerAddress;
+  if (billAddress) {
     hv('normal', 9); rgb(102, 102, 102);
-    doc.text(data.customerAddress, billX, bY);
+    for (const line of billAddress.split(/\n/).filter(Boolean)) {
+      bY += 4.5;
+      doc.text(line.trim(), billX, bY);
+    }
     rgb(51, 51, 51);
   }
+  if (vat) {
+    hv('normal', 9); rgb(51, 51, 51);
+    bY += 5; doc.text(`VAT Reg. No: ${vat.customer.vatNo}`, billX, bY);
+    if (vat.customer.brn) { bY += 4.5; doc.text(`BRN: ${vat.customer.brn}`, billX, bY); }
+    if (vat.customer.phone) { bY += 4.5; doc.text(`Tel: ${vat.customer.phone}`, billX, bY); }
+  }
 
-  y += 5;
+  y = Math.max(y, bY + 3) + 5;
 
   // ── ITEMS TABLE ─────────────────────────────────────────────────────────
   const drawHeader = (startY: number): number => {
@@ -274,10 +346,33 @@ async function buildPdf(data: PdfData): Promise<Blob | null> {
   doc.line(totX, y, PW - MR, y);
   y += 5;
 
-  hv('bold', 12);
-  doc.text('Total Amount:', totX, y);
-  doc.text(`LKR ${data.total.toLocaleString()}`, PW - MR, y, { align: 'right' });
-  y += 12;
+  if (vat) {
+    const money = (n: number) => `LKR ${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    hv('normal', 10);
+    doc.text('Value excl. VAT:', totX, y);
+    doc.text(money(vat.taxable), PW - MR, y, { align: 'right' });
+    y += 6;
+    doc.text(`VAT @ ${vat.rate}%:`, totX, y);
+    doc.text(money(vat.vatAmount), PW - MR, y, { align: 'right' });
+    y += 6;
+    hv('bold', 12);
+    doc.text('Total incl. VAT:', totX, y);
+    doc.text(money(data.total), PW - MR, y, { align: 'right' });
+    y += 8;
+    if (vat.footerNote) {
+      hv('normal', 8.5); rgb(85, 85, 85);
+      const wrapped = doc.splitTextToSize(vat.footerNote, CW);
+      doc.text(wrapped, ML, y);
+      y += wrapped.length * 4;
+      rgb(51, 51, 51);
+    }
+    y += 4;
+  } else {
+    hv('bold', 12);
+    doc.text('Total Amount:', totX, y);
+    doc.text(`LKR ${data.total.toLocaleString()}`, PW - MR, y, { align: 'right' });
+    y += 12;
+  }
 
   // ── SIGNATURE BLOCK ─────────────────────────────────────────────────────
   if (y + 34 > PH - MT) { doc.addPage(); y = MT; }
@@ -330,23 +425,77 @@ export function generatePlainTextInvoice(data: InvoicePdfData): string {
   const lines: string[] = [];
 
   // Header
-  lines.push(center('DAG CLOTHING PVT LTD'));
-  lines.push(center('Dag Clothing Pvt Ltd Kandamuduna Thalalla Matara'));
-  lines.push(center('Tel: 0412259525  Email: order@dag-apparel.com'));
+  const vat = data.vat;
+  if (vat) {
+    lines.push(center(a(vat.supplier.name).toUpperCase()));
+    if (vat.supplier.address) lines.push(center(a(vat.supplier.address.replace(/\s*\n\s*/g, ', '))));
+    lines.push(center(`VAT Reg. No: ${a(vat.supplier.vatNo)}` + (vat.supplier.tin ? `  TIN: ${a(vat.supplier.tin)}` : '')));
+    if (vat.supplier.brn) lines.push(center(`BRN: ${a(vat.supplier.brn)}`));
+  } else {
+    const brand = data.branding ?? DEFAULT_BRANDING;
+    if (brand.logoText) {
+      // Centre the logo as one block, so its shape is not skewed line by line.
+      const art = brand.logoText.split('\n').map(l => l.replace(/[^\x20-\x7E]/g, ''));
+      const artW = Math.min(W, Math.max(...art.map(l => l.length)));
+      const pad = ' '.repeat(Math.max(0, Math.floor((W - artW) / 2)));
+      art.forEach(l => lines.push((pad + l.slice(0, W)).trimEnd()));
+      lines.push('');
+    }
+    lines.push(center(a(brand.companyName).toUpperCase()));
+    if (brand.address) lines.push(center(a(brand.address.replace(/\s*\n\s*/g, ', ')).slice(0, W)));
+    const contact = [brand.phone && `Tel: ${a(brand.phone)}`, brand.email && `Email: ${a(brand.email)}`]
+      .filter(Boolean).join('  ');
+    if (contact) lines.push(center(contact.slice(0, W)));
+    if (brand.website) lines.push(center(a(brand.website)));
+  }
   lines.push(DIVIDER);
   lines.push('');
 
-  // Doc type
-  const docLabel = 'INVOICE';
-  lines.push(docLabel);
-  lines.push('');
-  lines.push(`Invoice No  : ${a(data.invoiceNumber)}`);
-  lines.push(`Date        : ${a(data.date)}`);
-  lines.push(`Agency      : ${a(data.agencyName)}`);
-  if (data.salesOrderId) lines.push(`Sales Order : ${a(data.salesOrderId)}`);
-  lines.push('');
-  lines.push(`Bill To     : ${a(data.customerName)}`);
-  if (data.customerAddress) lines.push(`              ${a(data.customerAddress)}`);
+  // Doc details on the left, Bill To on the right, side by side to save paper.
+  const LEFT_W = 40, GAP = 2, RIGHT_W = W - LEFT_W - GAP;
+  const wrap = (text: string, width: number): string[] => {
+    const out: string[] = [];
+    let rest = text;
+    while (rest.length > width) {
+      let cut = rest.lastIndexOf(' ', width);
+      if (cut <= 0) cut = width;
+      out.push(rest.slice(0, cut).trimEnd());
+      rest = rest.slice(cut).trimStart();
+    }
+    out.push(rest);
+    return out;
+  };
+  // A labelled line, continuing under the value (not the label) when it wraps.
+  const field = (label: string, value: string, width: number): string[] => {
+    const lab = label.padEnd(12) + ': ';
+    return wrap(value, width - lab.length).map((l, i) => (i === 0 ? lab : ' '.repeat(lab.length)) + l);
+  };
+
+  const left: string[] = [vat ? 'TAX INVOICE' : 'INVOICE', ''];
+  if (vat) {
+    left.push(...field('Tax Inv. No', a(vat.number), LEFT_W));
+    left.push(...field('Our Ref', a(data.invoiceNumber), LEFT_W));
+  } else {
+    left.push(...field('Invoice No', a(data.invoiceNumber), LEFT_W));
+  }
+  left.push(...field('Date', a(data.date), LEFT_W));
+  left.push(...field('Agency', a(data.agencyName), LEFT_W));
+  if (data.salesOrderId) left.push(...field('Sales Order', a(data.salesOrderId), LEFT_W));
+
+  const right: string[] = ['BILL TO', ''];
+  if (vat) {
+    right.push(...wrap(a(vat.customer.name), RIGHT_W));
+    for (const l of (vat.customer.address || '').split(/\n/).filter(Boolean)) right.push(...wrap(a(l.trim()), RIGHT_W));
+    right.push(...wrap(`VAT Reg. No: ${a(vat.customer.vatNo)}`, RIGHT_W));
+    if (vat.customer.brn) right.push(...wrap(`BRN: ${a(vat.customer.brn)}`, RIGHT_W));
+  } else {
+    right.push(...wrap(a(data.customerName), RIGHT_W));
+    if (data.customerAddress) right.push(...wrap(a(data.customerAddress), RIGHT_W));
+  }
+
+  for (let i = 0; i < Math.max(left.length, right.length); i++) {
+    lines.push(((left[i] ?? '').padEnd(LEFT_W) + ' '.repeat(GAP) + (right[i] ?? '')).trimEnd());
+  }
   lines.push('');
   lines.push(DIVIDER);
 
@@ -386,9 +535,15 @@ export function generatePlainTextInvoice(data: InvoicePdfData): string {
   if (data.discountAmount > 0) {
     lines.push(' '.repeat(W - totLabelW - totValW) + padL('Discount:', totLabelW) + padR(`-LKR ${fmt(data.discountAmount)}`, totValW));
   }
+  if (vat) {
+    const m2 = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    lines.push(' '.repeat(W - totLabelW - totValW) + padL('Value excl. VAT:', totLabelW) + padR(`LKR ${m2(vat.taxable)}`, totValW));
+    lines.push(' '.repeat(W - totLabelW - totValW) + padL(`VAT @ ${vat.rate}%:`, totLabelW) + padR(`LKR ${m2(vat.vatAmount)}`, totValW));
+  }
   lines.push(DIVIDER);
-  lines.push(' '.repeat(W - totLabelW - totValW) + padL('TOTAL AMOUNT:', totLabelW) + padR(`LKR ${fmt(data.total)}`, totValW));
+  lines.push(' '.repeat(W - totLabelW - totValW) + padL(vat ? 'TOTAL INCL. VAT:' : 'TOTAL AMOUNT:', totLabelW) + padR(`LKR ${fmt(data.total)}`, totValW));
   lines.push(DIVIDER);
+  if (vat?.footerNote) lines.push(a(vat.footerNote));
   lines.push('');
   lines.push('');
 
@@ -445,6 +600,43 @@ function buildDotMatrixHtml(data: PdfData): string {
     ? `<div style="margin-top:3px">${ascii(data.customerAddress)}</div>` : '';
   const soLine = data.salesOrderId
     ? `<div><b>Sales Order:</b> ${ascii(data.salesOrderId)}</div>` : '';
+  const vat = data.vat;
+  const brand = data.branding ?? DEFAULT_BRANDING;
+  const m2 = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const brLines = (s?: string) => (s || '').split(/\n/).filter(Boolean).map(l => ascii(l.trim())).join('<br>');
+  const headerLeft = vat
+    ? `<div style="font-size:20px;font-weight:bold">${ascii(vat.supplier.name).toUpperCase()}</div>
+        <div style="font-size:13px;margin-top:3px">${ascii((vat.supplier.address || '').replace(/\s*\n\s*/g, ', '))}</div>
+        <div style="font-size:13px;margin-top:2px"><b>VAT Reg. No:</b> ${ascii(vat.supplier.vatNo)}${vat.supplier.tin ? ` &nbsp; <b>TIN:</b> ${ascii(vat.supplier.tin)}` : ''}${vat.supplier.brn ? ` &nbsp; <b>BRN:</b> ${ascii(vat.supplier.brn)}` : ''}</div>`
+    : `<div style="display:flex;align-items:center;gap:10px">
+        ${brand.logoUrl ? `<img src="${brand.logoUrl}" crossorigin="anonymous" style="height:48px;width:auto" />` : ''}
+        <div>
+          <div style="font-size:20px;font-weight:bold">${ascii(brand.companyName).toUpperCase()}</div>
+          <div style="font-size:13px;margin-top:3px">${ascii((brand.address || '').replace(/\s*\n\s*/g, ', '))}</div>
+        </div>
+      </div>`;
+  const docTitle = vat ? 'TAX INVOICE' : ascii(data.docType);
+  const numberLines = vat
+    ? `<div><b>Tax Invoice No:</b> ${ascii(vat.number)}</div><div><b>Our Ref:</b> ${ascii(data.docNumber)}</div>`
+    : `<div><b>No:</b> ${ascii(data.docNumber)}</div>`;
+  const billTo = vat
+    ? `<div style="font-weight:bold;font-size:15px">${ascii(vat.customer.name)}</div>
+        <div style="margin-top:3px">${brLines(vat.customer.address)}</div>
+        <div style="margin-top:3px"><b>VAT Reg. No:</b> ${ascii(vat.customer.vatNo)}</div>
+        ${vat.customer.brn ? `<div><b>BRN:</b> ${ascii(vat.customer.brn)}</div>` : ''}`
+    : `<div style="font-weight:bold;font-size:15px">${ascii(data.customerName)}</div>
+        ${addrLine}`;
+  const vatRows = vat
+    ? `<tr>
+         <td style="border:2px solid #000;padding:5px 10px">Value excl. VAT:</td>
+         <td style="border:2px solid #000;padding:5px 10px;text-align:right">LKR ${m2(vat.taxable)}</td>
+       </tr>
+       <tr>
+         <td style="border:2px solid #000;padding:5px 10px">VAT @ ${vat.rate}%:</td>
+         <td style="border:2px solid #000;padding:5px 10px;text-align:right">LKR ${m2(vat.vatAmount)}</td>
+       </tr>`
+    : '';
+  const footer = vat?.footerNote ? `<div style="font-size:12px;margin-bottom:12px">${ascii(vat.footerNote)}</div>` : '';
 
   // 794px wide, 14px base font — at 794→210mm scale that gives ~3.7mm (~10.5pt)
   // which is comfortably readable on a dot-matrix print.
@@ -454,28 +646,24 @@ function buildDotMatrixHtml(data: PdfData): string {
     <!-- Header -->
     <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:3px solid #000;padding-bottom:10px;margin-bottom:12px">
       <div>
-        <div style="font-size:20px;font-weight:bold">DAG CLOTHING PVT LTD</div>
-        <div style="font-size:13px;margin-top:3px">Dag Clothing Pvt Ltd Kandamuduna Thalalla Matara</div>
+        ${headerLeft}
       </div>
       <div style="text-align:right;font-size:13px">
-        <div>Tel: 0412259525</div>
-        <div>Email: order@dag-apparel.com</div>
-        <div>www.dag.lk</div>
+        ${vat ? '' : [brand.phone && `<div>Tel: ${ascii(brand.phone)}</div>`, brand.email && `<div>Email: ${ascii(brand.email)}</div>`, brand.website && `<div>${ascii(brand.website)}</div>`].filter(Boolean).join('')}
       </div>
     </div>
     <!-- Doc type + meta -->
     <div style="display:flex;justify-content:space-between;margin-bottom:12px">
       <div style="max-width:48%">
-        <div style="font-size:18px;font-weight:bold;margin-bottom:5px">${ascii(data.docType)}</div>
-        <div><b>No:</b> ${ascii(data.docNumber)}</div>
+        <div style="font-size:18px;font-weight:bold;margin-bottom:5px">${docTitle}</div>
+        ${numberLines}
         <div><b>Date:</b> ${ascii(data.date)}</div>
         <div><b>Agency:</b> ${ascii(data.agencyName)}</div>
         ${soLine}
       </div>
       <div style="max-width:48%;text-align:right">
         <div style="font-weight:bold;margin-bottom:3px">BILL TO:</div>
-        <div style="font-weight:bold;font-size:15px">${ascii(data.customerName)}</div>
-        ${addrLine}
+        ${billTo}
       </div>
     </div>
     <!-- Items table — table-layout:fixed prevents any column from expanding -->
@@ -513,12 +701,14 @@ function buildDotMatrixHtml(data: PdfData): string {
           <td style="border:2px solid #000;padding:5px 10px;text-align:right">LKR ${fmt(data.subtotal)}</td>
         </tr>
         ${discount}
+        ${vatRows}
         <tr>
-          <td style="border:3px solid #000;padding:6px 10px;font-weight:bold;font-size:15px">TOTAL:</td>
+          <td style="border:3px solid #000;padding:6px 10px;font-weight:bold;font-size:15px">${vat ? 'TOTAL INCL. VAT:' : 'TOTAL:'}</td>
           <td style="border:3px solid #000;padding:6px 10px;text-align:right;font-weight:bold;font-size:15px">LKR ${fmt(data.total)}</td>
         </tr>
       </table>
     </div>
+    ${footer}
     <!-- Signature block -->
     <div style="border-top:2px solid #000;padding-top:12px;display:flex;justify-content:space-between">
       <div style="width:46%">
@@ -540,6 +730,8 @@ function buildDotMatrixHtml(data: PdfData): string {
 export async function generateDotMatrixBlob(data: InvoicePdfData): Promise<Blob | null> {
   try {
     const pdfData: PdfData = {
+      vat: data.vat,
+      branding: data.branding ?? await loadInvoiceBranding(),
       docId: data.invoiceId,
       docType: 'INVOICE',
       docNumber: data.invoiceNumber,
@@ -674,17 +866,18 @@ async function buildPriceListPdf(data: PriceListPdfData): Promise<Blob | null> {
 
   let y = MT;
 
-  const logo = await fetchLogoBase64();
+  const brand = await loadInvoiceBranding();
+  const logo = await fetchLogoBase64(brand.logoUrl || LOGO_URL);
   if (logo) {
-    try { doc.addImage(logo, 'PNG', ML, y, 18, 18); } catch (_) { /* skip if format unsupported */ }
+    try { addLogoFitted(doc, logo, ML, y, 18); } catch (_) { /* skip if format unsupported */ }
   }
 
   hv('bold', 14); rgb(33, 33, 33);
-  doc.text(COMPANY_NAME, ML + 22, y + 6);
+  doc.text(brand.companyName, ML + 22, y + 6);
   hv('normal', 8.5); rgb(90, 90, 90);
-  doc.text(COMPANY_ADDRESS, ML + 22, y + 12);
+  if (brand.address) doc.text(brand.address.replace(/\s*\n\s*/g, ', '), ML + 22, y + 12);
   hv('normal', 8.5);
-  [`Phone: ${COMPANY_PHONE}`, `Email: ${COMPANY_EMAIL}`, `Web:   ${COMPANY_WEBSITE}`]
+  contactLines(brand)
     .forEach((line, i) => doc.text(line, PW - MR, y + 5 + i * 5, { align: 'right' }));
 
   rgb(33, 33, 33);
@@ -810,6 +1003,10 @@ async function uploadPdf(blob: Blob, path: string): Promise<string | null> {
 }
 
 export interface InvoicePdfData {
+  /** Present only on a tax invoice. */
+  vat?: VatPrintInfo;
+  /** Company header from Invoice Header settings; the .txt invoice needs it passed in. */
+  branding?: InvoiceBranding;
   invoiceId: string;
   invoiceNumber: string;
   salesOrderId?: string;

@@ -14,7 +14,7 @@ import { Badge } from '@/components/ui/badge';
 import { ArrowLeft, MapPin, Plus, Trash2, FileText, Save } from 'lucide-react';
 import SignatureCapture from './SignatureCapture';
 import { supabase } from '@/integrations/supabase/client';
-import { resolveVatForInvoice, isVatCustomer } from '@/services/vat.service';
+import { resolveVatForInvoice, isVatCustomer, vatPrintInfoFromRow } from '@/services/vat.service';
 import { useToast } from '@/hooks/use-toast';
 import { externalInventoryService, buildStockLookup, lookupProductStock, type ExternalInventoryItem } from '@/services/external-inventory.service';
 import { useDiscountValidation } from '@/hooks/useDiscountValidation';
@@ -595,11 +595,14 @@ const DirectInvoiceForm = ({ user, customers, products, onSuccess, onCancel }: D
       });
 
       // The number the server actually gave this invoice.
-      const invoiceNumber: string = invoiceData.invoice_number;
+      const vatPrint = vatPrintInfoFromRow(invoiceData);
+      // On a tax invoice the customer is given the VAT serial, not our internal number.
+      const invoiceNumber: string = vatPrint?.number ?? invoiceData.invoice_number;
       const customerForSms = customers.find(c => c.id === selectedCustomerId) ?? selectedCustomer;
       generateAndUploadInvoicePdf({
+        vat: vatPrint,
         invoiceId: invoiceData.id,
-        invoiceNumber,
+        invoiceNumber: invoiceData.invoice_number,
         customerName: customerForSms?.name ?? '',
         customerAddress: customerForSms?.address || undefined,
         agencyName: user.agencyName ?? '',

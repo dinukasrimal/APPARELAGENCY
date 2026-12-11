@@ -1,4 +1,5 @@
 import { supabase } from '@/integrations/supabase/client';
+import type { VatPrintInfo } from '@/services/invoice-pdf.service';
 
 /**
  * VAT invoicing.
@@ -134,11 +135,22 @@ export function missingCompanyDetails(s: VatSettings): string[] {
 /** What the serial will look like, for showing next to the format field. */
 export function previewInvoiceNumber(s: VatSettings, seq = 1, when = new Date()): string {
   const yyyy = String(when.getFullYear());
+  const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
   return s.invoiceNumberTemplate
+    .replace('{MON}', MONTHS[when.getMonth()])
     .replace('{YYYY}', yyyy)
     .replace('{YY}', yyyy.slice(2))
     .replace('{MM}', String(when.getMonth() + 1).padStart(2, '0'))
     .replace('{SEQ}', String(seq).padStart(Math.max(s.invoiceNumberPad, 1), '0'));
+}
+
+/**
+ * Make the next tax invoice carry this number, e.g. to continue a series
+ * already used before this app. The server only lets the run move forward.
+ */
+export async function setNextInvoiceNumber(nextNumber: number): Promise<void> {
+  const { error } = await supabase.rpc('set_vat_next_invoice_number', { next_number: nextNumber });
+  if (error) throw error;
 }
 
 /** Where the run currently stands, for head office. */
@@ -433,4 +445,62 @@ export async function isVatCustomer(customerId: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Printing
+// ---------------------------------------------------------------------------
+
+type Snap = Record<string, unknown>;
+const optStr = (v: unknown): string | undefined => {
+  const t = typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim();
+  return t ? t : undefined;
+};
+
+/**
+ * The tax-invoice details to print, from a saved invoice row. Returns
+ * undefined for an ordinary invoice, so callers can pass it straight through.
+ * Everything comes from what was stored at issue, never from current settings.
+ */
+export function vatPrintInfoFromRow(row: Record<string, unknown> | null | undefined): VatPrintInfo | undefined {
+  if (!row || row.is_vat_invoice !== true || !row.vat_invoice_number) return undefined;
+  const snap = (row.vat_snapshot ?? {}) as Snap;
+  const sup = (snap.supplier ?? {}) as Snap;
+  const cus = (snap.customer ?? {}) as Snap;
+  return {
+    number: String(row.vat_invoice_number),
+    rate: num(row.vat_rate, 0),
+    taxable: num(row.vat_taxable_amount, 0),
+    vatAmount: num(row.vat_amount, 0),
+    pricesIncludeVat: snap.prices_include_vat !== false,
+    supplier: {
+      name: optStr(sup.registered_name) ?? '',
+      tradeName: optStr(sup.trade_name),
+      address: optStr(sup.address),
+      vatNo: optStr(sup.vat_registration_number) ?? '',
+      tin: optStr(sup.tax_identification_number),
+      brn: optStr(sup.business_registration_number),
+      phone: optStr(sup.phone),
+      email: optStr(sup.email),
+    },
+    customer: {
+      name: optStr(cus.registered_name) ?? '',
+      address: optStr(cus.billing_address),
+      vatNo: optStr(cus.vat_registration_number) ?? '',
+      brn: optStr(cus.business_registration_number),
+      phone: optStr(cus.contact_phone),
+    },
+    footerNote: optStr(snap.footer_note),
+  };
+}
+
+/** Load the tax-invoice details for one invoice; undefined if it is not one. */
+export async function loadVatPrintInfo(invoiceId: string): Promise<VatPrintInfo | undefined> {
+  const { data, error } = await supabase
+    .from('invoices')
+    .select('is_vat_invoice, vat_invoice_number, vat_rate, vat_taxable_amount, vat_amount, vat_snapshot')
+    .eq('id', invoiceId)
+    .maybeSingle();
+  if (error) throw error;
+  return vatPrintInfoFromRow(data as unknown as Record<string, unknown> | null);
 }

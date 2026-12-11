@@ -9,7 +9,7 @@ import { Input } from '@/components/ui/input';
 import { ArrowLeft, FileText, Plus, Minus } from 'lucide-react';
 import SignatureCapture from './SignatureCapture';
 import { supabase } from '@/integrations/supabase/client';
-import { resolveVatForInvoice, isVatCustomer } from '@/services/vat.service';
+import { resolveVatForInvoice, isVatCustomer, vatPrintInfoFromRow } from '@/services/vat.service';
 import { useToast } from '@/hooks/use-toast';
 import { externalInventoryService } from '@/services/external-inventory.service';
 import { getPersistentRequestId, clearPersistentRequestId, isIdempotencyConflict } from '@/utils/idempotentInsert';
@@ -333,7 +333,9 @@ const CreateInvoiceForm = ({ user, salesOrder, invoicedItems = [], onSubmit, onC
         supabase.from('customers').select('phone, address').eq('id', salesOrder.customerId).single(),
         supabase.from('agencies').select('name').eq('id', salesOrder.agencyId).single(),
       ]).then(async ([{ data: cust }, { data: ag }]) => {
+        const vatPrint = vatPrintInfoFromRow(invoice);
         const pdfUrl = await generateAndUploadInvoicePdf({
+          vat: vatPrint,
           invoiceId: invoice.id,
           invoiceNumber: invoice.invoice_number,
           customerName: salesOrder.customerName,
@@ -354,7 +356,7 @@ const CreateInvoiceForm = ({ user, salesOrder, invoicedItems = [], onSubmit, onC
           gpsLat: coords.latitude || undefined,
           gpsLng: coords.longitude || undefined,
         });
-        sendSMS(cust?.phone, SmsTemplates.invoiceCreated(salesOrder.customerName, invoice.invoice_number, total, pdfUrl ?? undefined));
+        sendSMS(cust?.phone, SmsTemplates.invoiceCreated(salesOrder.customerName, vatPrint?.number ?? invoice.invoice_number, total, pdfUrl ?? undefined));
       });
 
       const invoiceResponseData = {

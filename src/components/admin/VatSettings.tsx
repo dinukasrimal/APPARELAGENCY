@@ -16,6 +16,7 @@ import {
   missingCompanyDetails,
   previewInvoiceNumber,
   loadSeriesPosition,
+  setNextInvoiceNumber,
   vatBreakdown,
 } from '@/services/vat.service';
 
@@ -33,6 +34,8 @@ const VatSettingsScreen = ({ user }: Props) => {
 
   const [settings, setSettings] = useState<Settings | null>(null);
   const [series, setSeries] = useState<{ seriesKey: string; lastNumber: number }[]>([]);
+  const [nextNumberInput, setNextNumberInput] = useState('');
+  const [settingNext, setSettingNext] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -106,6 +109,10 @@ const VatSettingsScreen = ({ user }: Props) => {
       </div>
     );
   }
+
+  // The number the next tax invoice will take, in the series currently running.
+  const currentSeriesKey = settings.restartSeriesYearly ? String(new Date().getFullYear()) : 'ALL';
+  const nextSeq = (series.find((s) => s.seriesKey === currentSeriesKey)?.lastNumber ?? 0) + 1;
 
   const missing = missingCompanyDetails(settings);
   const example = vatBreakdown(11800, settings.vatRate, settings.pricesIncludeVat);
@@ -299,7 +306,9 @@ const VatSettingsScreen = ({ user }: Props) => {
               onChange={(e) => set({ invoiceNumberTemplate: e.target.value })}
             />
             <p className="mt-1 text-xs text-slate-500">
-              {'{SEQ}'} is required. {'{YYYY}'}, {'{YY}'} and {'{MM}'} come from the issue date.
+              {'{SEQ}'} is required. From the issue date: {'{YYYY}'} = 2026, {'{YY}'} = 26,{' '}
+              {'{MM}'} = 12, {'{MON}'} = DEC. Example: {'{YY}{MON}_DAGM_{SEQ}'} gives
+              26DEC_DAGM_001417.
             </p>
           </div>
           <div>
@@ -328,8 +337,9 @@ const VatSettingsScreen = ({ user }: Props) => {
           <div className="sm:col-span-2 rounded-lg bg-slate-50 p-3 text-sm">
             <p className="text-xs uppercase text-slate-500">Next invoices will read</p>
             <p className="mt-1 font-mono">
-              {previewInvoiceNumber(settings, 1)} · {previewInvoiceNumber(settings, 2)} ·{' '}
-              {previewInvoiceNumber(settings, 143)}
+              {previewInvoiceNumber(settings, nextSeq)} ·{' '}
+              {previewInvoiceNumber(settings, nextSeq + 1)} ·{' '}
+              {previewInvoiceNumber(settings, nextSeq + 2)}
             </p>
             {series.length > 0 ? (
               <p className="mt-2 text-xs text-slate-600">
@@ -339,6 +349,56 @@ const VatSettingsScreen = ({ user }: Props) => {
             ) : (
               <p className="mt-2 text-xs text-slate-500">No tax invoice has been issued yet.</p>
             )}
+          </div>
+          <div className="sm:col-span-2 rounded-lg border p-3">
+            <Label>Continue an existing series</Label>
+            <p className="mt-1 text-xs text-slate-500">
+              If you already issue tax invoices from another system, enter the number the next one
+              here should carry (e.g. 1418 after 26DEC_DAGM_001417). The run can only move forward,
+              so a number already issued can never be handed out again.
+            </p>
+            <div className="mt-2 flex gap-2">
+              <Input
+                type="number"
+                min={nextSeq}
+                placeholder={String(nextSeq)}
+                value={nextNumberInput}
+                onChange={(e) => setNextNumberInput(e.target.value)}
+                className="max-w-[160px]"
+              />
+              <Button
+                type="button"
+                variant="outline"
+                disabled={settingNext || !nextNumberInput}
+                onClick={async () => {
+                  const n = Number(nextNumberInput);
+                  if (!Number.isInteger(n) || n < 1) {
+                    toast({ title: 'Enter a whole number', variant: 'destructive' });
+                    return;
+                  }
+                  setSettingNext(true);
+                  try {
+                    await setNextInvoiceNumber(n);
+                    setSeries(await loadSeriesPosition().catch(() => []));
+                    setNextNumberInput('');
+                    toast({
+                      title: 'Series updated',
+                      description: `The next tax invoice will be ${previewInvoiceNumber(settings, n)}.`,
+                    });
+                  } catch (e) {
+                    toast({
+                      title: 'Could not change the number',
+                      description: (e as { message?: string })?.message || 'Please try again.',
+                      variant: 'destructive',
+                    });
+                  } finally {
+                    setSettingNext(false);
+                  }
+                }}
+              >
+                {settingNext ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Set next number'}
+              </Button>
+            </div>
           </div>
         </CardContent>
       </Card>

@@ -25,5 +25,6 @@ export const PERMISSION_REGISTRY: Array<{ key: string; label: string; descriptio
   { key: 'payroll.manage', label: 'Manage payroll', description: 'Set salaries, allowances, attendance criteria and commission bands' },
   { key: 'payroll.override_day', label: 'Count a short day as worked', description: 'Grant a paid working day where the activity count was not met' },
   { key: 'vat.manage', label: 'Manage VAT settings', description: "Change the company's own VAT details and the tax invoice number format" },
+  { key: 'invoice_branding.manage', label: 'Change the invoice header', description: 'Change the company name, address and logo printed on ordinary invoices' },
   { key: 'vat.register_customer', label: 'Register a VAT customer', description: 'Record a customer\'s VAT and business registration details and certificates' },
 ];

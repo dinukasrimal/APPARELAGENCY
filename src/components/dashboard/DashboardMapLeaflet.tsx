@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo } from 'react';
+import { Fragment, useState, useEffect, useRef, useMemo } from 'react';
 import { User } from '@/types/auth';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -13,6 +13,7 @@ import { isWithinSriLanka } from '@/utils/geoBounds';
 import { loadDistrictFeatures, districtForPoint } from '@/utils/districtLookup';
 import LeafletMap from './LeafletMap';
 import { useToast } from '@/hooks/use-toast';
+import { useAccess } from '@/hooks/useAccess';
 import { LocationService } from '@/services/location.service';
 import { Capacitor } from '@capacitor/core';
 
@@ -39,6 +40,26 @@ interface LocationData {
 interface Agency {
   id: string;
   name: string;
+}
+
+/** One district's 90-day sales, split by agency. */
+interface DistrictRow {
+  district: string;
+  total: number;
+  count: number;
+  byAgency: Array<{ agencyId: string; total: number; count: number }>;
+}
+
+/** One agency at a glance, over the same 90 days. */
+interface AgencySummaryRow {
+  agencyId: string;
+  customers: number;
+  withGps: number;
+  active: number;
+  invoices: number;
+  total: number;
+  /** Districts this agency sold into, biggest first. */
+  districts: Array<{ district: string; total: number }>;
 }
 
 interface DashboardMapLeafletProps {
@@ -88,7 +109,9 @@ const DashboardMapLeaflet = ({ user }: DashboardMapLeafletProps) => {
   const agentRequestCleanupRef = useRef<(() => void) | null>(null);
   const [showDistricts, setShowDistricts] = useState(false);
   // District-wise sales (last 90 days, from invoices mapped by GPS to a district)
-  const [districtSales, setDistrictSales] = useState<Array<{ district: string; total: number; count: number }>>([]);
+  const [districtSales, setDistrictSales] = useState<DistrictRow[]>([]);
+  const [agencySummary, setAgencySummary] = useState<AgencySummaryRow[]>([]);
+  const [openDistricts, setOpenDistricts] = useState<string[]>([]);
   const [districtSalesTotal, setDistrictSalesTotal] = useState(0);
   const [districtSalesLoading, setDistrictSalesLoading] = useState(false);
   
@@ -113,14 +136,25 @@ const DashboardMapLeaflet = ({ user }: DashboardMapLeafletProps) => {
   const [showListFilters, setShowListFilters] = useState(false);
   const [openDateGroups, setOpenDateGroups] = useState<string[]>([]);
 
+  // Area and sales managers see every agency allocated to them, like head
+  // office sees all; everyone else sees their own agency.
+  const access = useAccess(user);
+  const multiAgency = access.worksAcrossAgencies;
+  const scopeKey = access.agencyIds.slice().sort().join(',');
+
   useEffect(() => {
     if (user.role === 'superuser') {
       fetchAgencies();
       fetchAgentOptions();
+    } else if (access.loading) {
+      return;
+    } else if (multiAgency) {
+      fetchAgencies(access.agencyIds);
     } else {
       setSelectedAgencies([user.agencyId!]);
     }
-  }, [user]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, access.loading, multiAgency, scopeKey]);
 
   useEffect(() => {
     if (selectedAgencies.length > 0) {
@@ -128,18 +162,22 @@ const DashboardMapLeaflet = ({ user }: DashboardMapLeafletProps) => {
     }
   }, [startDate, endDate, selectedTypes, selectedAgencies, customerScope]);
 
-  const fetchAgencies = async () => {
+  /** All agencies, or only `onlyIds` for a manager; all of them start selected. */
+  const fetchAgencies = async (onlyIds?: string[]) => {
     try {
-      const { data, error } = await supabase
-        .from('agencies')
-        .select('id, name')
-        .order('name');
-      
+      if (onlyIds && onlyIds.length === 0) {
+        setAgencies([]);
+        setSelectedAgencies([]);
+        return;
+      }
+      let query = supabase.from('agencies').select('id, name').order('name');
+      if (onlyIds) query = query.in('id', onlyIds);
+      const { data, error } = await query;
+
       if (error) throw error;
       setAgencies(data || []);
-      
-      // If superuser, select all agencies by default
-      if (user.role === 'superuser' && data && data.length > 0) {
+
+      if (data && data.length > 0) {
         setSelectedAgencies(data.map(agency => agency.id));
       }
     } catch (error) {
@@ -478,7 +516,7 @@ const DashboardMapLeaflet = ({ user }: DashboardMapLeafletProps) => {
   // the district of that customer's SHOP (matches the map pins). Invoice GPS is
   // where the sale was recorded (often not the shop), so we use shop location.
   useEffect(() => {
-    if (selectedAgencies.length === 0) { setDistrictSales([]); setDistrictSalesTotal(0); return; }
+    if (selectedAgencies.length === 0) { setDistrictSales([]); setDistrictSalesTotal(0); setAgencySummary([]); return; }
     let cancelled = false;
     (async () => {
       setDistrictSalesLoading(true);
@@ -516,26 +554,67 @@ const DashboardMapLeaflet = ({ user }: DashboardMapLeafletProps) => {
           }
         });
 
-        const byDistrict = new Map<string, { total: number; count: number }>();
+        const clean = (d: string) => d.replace(/\s+District$/i, '');
+        const byDistrict = new Map<string, { total: number; count: number; byAgency: Map<string, { total: number; count: number }> }>();
+        const summary = new Map<string, AgencySummaryRow & { districtMap: Map<string, number> }>();
+        const summaryFor = (agencyId: string) => {
+          let row = summary.get(agencyId);
+          if (!row) {
+            row = { agencyId, customers: 0, withGps: 0, active: 0, invoices: 0, total: 0, districts: [], districtMap: new Map() };
+            summary.set(agencyId, row);
+          }
+          return row;
+        };
+        selectedAgencies.forEach(summaryFor);
+        invoices.forEach((inv) => { if (inv.agency_id) summaryFor(inv.agency_id).invoices += 1; });
+
         let grand = 0;
         customers.forEach((c) => {
+          const agencyRow = summaryFor(c.agency_id);
+          agencyRow.customers += 1;
+          const lat = Number(c.latitude), lng = Number(c.longitude);
+          const hasGps = isWithinSriLanka(lat, lng);
+          if (hasGps) agencyRow.withGps += 1;
           const amt = sumById.get(c.id) ?? sumByAgencyName.get(`${c.agency_id}:${(c.name || '').toLowerCase().trim()}`) ?? 0;
           if (amt <= 0) return; // only shops with sales
-          const lat = Number(c.latitude), lng = Number(c.longitude);
-          const d = isWithinSriLanka(lat, lng) ? (districtForPoint(lat, lng, features) || 'Unknown') : 'Unknown (no GPS)';
-          const cur = byDistrict.get(d) || { total: 0, count: 0 };
+          agencyRow.active += 1;
+          const d = clean(hasGps ? (districtForPoint(lat, lng, features) || 'Unknown') : 'Unknown (no GPS)');
+          const cur = byDistrict.get(d) || { total: 0, count: 0, byAgency: new Map() };
           cur.total += amt; cur.count += 1;
+          const ag = cur.byAgency.get(c.agency_id) || { total: 0, count: 0 };
+          ag.total += amt; ag.count += 1;
+          cur.byAgency.set(c.agency_id, ag);
           byDistrict.set(d, cur);
+          agencyRow.districtMap.set(d, (agencyRow.districtMap.get(d) || 0) + amt);
           grand += amt;
         });
+        // The agency's sales come from its invoices, so shops that could not be
+        // matched to a customer still count towards the agency total.
+        invoices.forEach((inv) => { if (inv.agency_id) summaryFor(inv.agency_id).total += Number(inv.total || 0); });
 
-        const rows = Array.from(byDistrict.entries())
-          .map(([district, v]) => ({ district: district.replace(/\s+District$/i, ''), total: v.total, count: v.count }))
+        const rows: DistrictRow[] = Array.from(byDistrict.entries())
+          .map(([district, v]) => ({
+            district,
+            total: v.total,
+            count: v.count,
+            byAgency: Array.from(v.byAgency.entries())
+              .map(([agencyId, a]) => ({ agencyId, total: a.total, count: a.count }))
+              .sort((a, b) => b.total - a.total),
+          }))
           .sort((a, b) => b.total - a.total);
 
-        if (!cancelled) { setDistrictSales(rows); setDistrictSalesTotal(grand); }
+        const agencyRows: AgencySummaryRow[] = Array.from(summary.values())
+          .map(({ districtMap, ...r }) => ({
+            ...r,
+            districts: Array.from(districtMap.entries())
+              .map(([district, total]) => ({ district, total }))
+              .sort((a, b) => b.total - a.total),
+          }))
+          .sort((a, b) => b.total - a.total);
+
+        if (!cancelled) { setDistrictSales(rows); setDistrictSalesTotal(grand); setAgencySummary(agencyRows); }
       } catch {
-        if (!cancelled) { setDistrictSales([]); setDistrictSalesTotal(0); }
+        if (!cancelled) { setDistrictSales([]); setDistrictSalesTotal(0); setAgencySummary([]); }
       } finally {
         if (!cancelled) setDistrictSalesLoading(false);
       }
@@ -929,8 +1008,8 @@ const DashboardMapLeaflet = ({ user }: DashboardMapLeafletProps) => {
               </div>
             </div>
 
-            {/* Agency Selection for Super Users */}
-            {user.role === 'superuser' && (
+            {/* Agency selection: head office, and managers over their own agencies */}
+            {multiAgency && agencies.length > 0 && (
               <div className="p-4 bg-gray-50 rounded-lg">
                 <div className="flex items-center justify-between mb-3">
                   <span className="text-sm font-medium">Agencies:</span>
@@ -1119,6 +1198,76 @@ const DashboardMapLeaflet = ({ user }: DashboardMapLeafletProps) => {
         </CardContent>
       </Card>
 
+      {/* Assigned agencies at a glance (head office and area / sales managers) */}
+      {multiAgency && agencySummary.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex flex-wrap items-center justify-between gap-2">
+              <span className="flex items-center gap-2">
+                <Users className="h-5 w-5" />
+                {user.role === 'superuser' ? 'Agencies' : 'Your Agencies'} (Last 90 Days)
+              </span>
+              <span className="text-base font-bold text-green-700">
+                Total: LKR {agencySummary.reduce((s, a) => s + a.total, 0).toLocaleString()}
+              </span>
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="text-left text-gray-500 border-b">
+                    <th className="px-3 py-2 font-semibold">Agency</th>
+                    <th className="px-3 py-2 font-semibold text-right">Customers</th>
+                    <th className="px-3 py-2 font-semibold text-right">Active</th>
+                    <th className="px-3 py-2 font-semibold text-right">Invoices</th>
+                    <th className="px-3 py-2 font-semibold text-right">Sales (LKR)</th>
+                    <th className="px-3 py-2 font-semibold">Districts (by sales)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {agencySummary.map((a) => (
+                    <tr key={a.agencyId} className="border-b hover:bg-gray-50 align-top">
+                      <td className="px-3 py-2 font-medium text-gray-900">
+                        <span className="flex items-center gap-2">
+                          <span className="inline-block h-3 w-3 shrink-0 rounded-full" style={{ backgroundColor: agencyColorMap.get(a.agencyId) || '#EAB308' }} />
+                          {agencies.find(x => x.id === a.agencyId)?.name || 'Agency'}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2 text-right text-gray-600">
+                        {a.customers}
+                        {a.customers > a.withGps && (
+                          <div className="text-[11px] text-amber-600">{a.customers - a.withGps} without GPS</div>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 text-right text-gray-600">{a.active}</td>
+                      <td className="px-3 py-2 text-right text-gray-600">{a.invoices}</td>
+                      <td className="px-3 py-2 text-right font-semibold text-green-700">{a.total.toLocaleString()}</td>
+                      <td className="px-3 py-2 text-xs text-gray-600">
+                        {a.districts.length === 0
+                          ? '—'
+                          : a.districts.slice(0, 4).map(d => d.district).join(', ') + (a.districts.length > 4 ? ` +${a.districts.length - 4} more` : '')}
+                      </td>
+                    </tr>
+                  ))}
+                  <tr className="bg-gray-100 font-bold border-t-2 border-gray-300">
+                    <td className="px-3 py-2">Total</td>
+                    <td className="px-3 py-2 text-right">{agencySummary.reduce((s, a) => s + a.customers, 0)}</td>
+                    <td className="px-3 py-2 text-right">{agencySummary.reduce((s, a) => s + a.active, 0)}</td>
+                    <td className="px-3 py-2 text-right">{agencySummary.reduce((s, a) => s + a.invoices, 0)}</td>
+                    <td className="px-3 py-2 text-right text-green-700">{agencySummary.reduce((s, a) => s + a.total, 0).toLocaleString()}</td>
+                    <td className="px-3 py-2"></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p className="mt-2 text-xs text-gray-500">
+              Active = invoiced in the last 90 days. Sales are all invoices raised by the agency in that time.
+            </p>
+          </CardContent>
+        </Card>
+      )}
+
       {/* District-wise Sales (last 90 days) */}
       <Card>
         <CardHeader>
@@ -1152,9 +1301,27 @@ const DashboardMapLeaflet = ({ user }: DashboardMapLeafletProps) => {
                 <tbody>
                   {districtSales.map((row) => {
                     const pct = districtSalesTotal > 0 ? (row.total / districtSalesTotal) * 100 : 0;
+                    const isOpen = openDistricts.includes(row.district);
+                    const canOpen = multiAgency && row.byAgency.length > 0;
                     return (
-                      <tr key={row.district} className="border-b hover:bg-gray-50">
-                        <td className="px-3 py-2 font-medium text-gray-900">{row.district}</td>
+                      <Fragment key={row.district}>
+                      <tr
+                        className={`border-b hover:bg-gray-50 ${canOpen ? 'cursor-pointer' : ''}`}
+                        onClick={() => canOpen && setOpenDistricts(prev => prev.includes(row.district) ? prev.filter(d => d !== row.district) : [...prev, row.district])}
+                      >
+                        <td className="px-3 py-2 font-medium text-gray-900">
+                          <span className="flex items-center gap-1">
+                            {canOpen && (isOpen ? <ChevronDown className="h-4 w-4 text-gray-400" /> : <ChevronRight className="h-4 w-4 text-gray-400" />)}
+                            {row.district}
+                            {canOpen && (
+                              <span className="ml-2 flex items-center gap-0.5">
+                                {row.byAgency.map(a => (
+                                  <span key={a.agencyId} className="inline-block h-2.5 w-2.5 rounded-full" style={{ backgroundColor: agencyColorMap.get(a.agencyId) || '#EAB308' }} />
+                                ))}
+                              </span>
+                            )}
+                          </span>
+                        </td>
                         <td className="px-3 py-2 text-right text-gray-600">{row.count}</td>
                         <td className="px-3 py-2 text-right font-semibold text-green-700">{row.total.toLocaleString()}</td>
                         <td className="px-3 py-2 text-right">{pct.toFixed(1)}%</td>
@@ -1164,6 +1331,24 @@ const DashboardMapLeaflet = ({ user }: DashboardMapLeafletProps) => {
                           </div>
                         </td>
                       </tr>
+                      {isOpen && row.byAgency.map(a => {
+                        const share = row.total > 0 ? (a.total / row.total) * 100 : 0;
+                        return (
+                          <tr key={`${row.district}:${a.agencyId}`} className="border-b bg-gray-50/60 text-gray-600">
+                            <td className="py-1.5 pl-10 pr-3">
+                              <span className="flex items-center gap-2">
+                                <span className="inline-block h-3 w-3 rounded-full" style={{ backgroundColor: agencyColorMap.get(a.agencyId) || '#EAB308' }} />
+                                {agencies.find(x => x.id === a.agencyId)?.name || 'Agency'}
+                              </span>
+                            </td>
+                            <td className="px-3 py-1.5 text-right">{a.count}</td>
+                            <td className="px-3 py-1.5 text-right">{a.total.toLocaleString()}</td>
+                            <td className="px-3 py-1.5 text-right text-xs">{share.toFixed(1)}% of district</td>
+                            <td className="px-3 py-1.5" />
+                          </tr>
+                        );
+                      })}
+                      </Fragment>
                     );
                   })}
                   <tr className="bg-gray-100 font-bold border-t-2 border-gray-300">

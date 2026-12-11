@@ -29,6 +29,7 @@ const Payroll = lazy(() => import('@/components/payroll/Payroll'));
 const PayrollSettings = lazy(() => import('@/components/payroll/PayrollSettings'));
 const MyPayslip = lazy(() => import('@/components/payroll/MyPayslip'));
 const VatSettings = lazy(() => import('@/components/admin/VatSettings'));
+const InvoiceBrandingSettings = lazy(() => import('@/components/admin/InvoiceBrandingSettings'));
 const AgencyPricingConfiguration = lazy(() => import('@/components/admin/AgencyPricingConfiguration'));
 const SimpleCompanyReturns = lazy(() => import('@/components/returns/SimpleCompanyReturns'));
 const Reports = lazy(() => import('@/components/reports/Reports'));
@@ -133,6 +134,12 @@ const Dashboard = memo(({ user, onLogout }: DashboardProps) => {
         return (
           <Suspense fallback={<ModuleLoader />}>
             <VatSettings user={user} />
+          </Suspense>
+        );
+      case 'invoice-branding':
+        return (
+          <Suspense fallback={<ModuleLoader />}>
+            <InvoiceBrandingSettings user={user} />
           </Suspense>
         );
       case 'my-payslip':

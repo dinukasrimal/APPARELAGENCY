@@ -46,7 +46,7 @@ interface SidebarProps {
   onToggle: () => void;
 }
 
-type ActiveModule = 'dashboard' | 'customers' | 'products' | 'sales' | 'purchase' | 'inventory' | 'targets' | 'reports' | 'user-management' | 'non-productive-visits' | 'time-tracking' | 'company-returns' | 'assets' | 'collections' | 'return-cheques' | 'discount-management' | 'approval-management' | 'agency-pricing-configuration' | 'agency-feature-access' | 'fuel-expenses' | 'partner-mapping' | 'target-setup' | 'expense-audit' | 'payroll' | 'payroll-settings' | 'my-payslip' | 'vat-settings';
+type ActiveModule = 'dashboard' | 'customers' | 'products' | 'sales' | 'purchase' | 'inventory' | 'targets' | 'reports' | 'user-management' | 'non-productive-visits' | 'time-tracking' | 'company-returns' | 'assets' | 'collections' | 'return-cheques' | 'discount-management' | 'approval-management' | 'agency-pricing-configuration' | 'agency-feature-access' | 'fuel-expenses' | 'partner-mapping' | 'target-setup' | 'expense-audit' | 'payroll' | 'payroll-settings' | 'my-payslip' | 'vat-settings' | 'invoice-branding';
 
 const Sidebar = ({ user, activeModule, onModuleChange, isOpen, onToggle }: SidebarProps) => {
   const { agency } = useAgency(user.agencyId);
@@ -59,6 +59,7 @@ const Sidebar = ({ user, activeModule, onModuleChange, isOpen, onToggle }: Sideb
   const canViewPayroll = access.can('payroll.view') || access.can('payroll.manage');
   const canManagePayroll = access.can('payroll.manage');
   const canManageVat = access.can('vat.manage');
+  const canManageBranding = access.can('invoice_branding.manage');
   // Anyone paid through the app can see their own payslip, whatever their role.
   const [onPayroll, setOnPayroll] = useState(false);
   useEffect(() => {
@@ -86,6 +87,7 @@ const Sidebar = ({ user, activeModule, onModuleChange, isOpen, onToggle }: Sideb
     { id: 'payroll', label: 'Payroll', icon: Wallet, roles: ['agency', 'superuser', 'area_manager', 'sales_manager'] },
     { id: 'payroll-settings', label: 'Payroll Settings', icon: SlidersHorizontal, roles: ['agency', 'superuser', 'area_manager', 'sales_manager'] },
     { id: 'vat-settings', label: 'VAT Settings', icon: Receipt, roles: ['agency', 'superuser', 'area_manager', 'sales_manager'] },
+    { id: 'invoice-branding', label: 'Invoice Header', icon: Receipt, roles: ['agency', 'superuser', 'area_manager', 'sales_manager'] },
     { id: 'user-management', label: 'User Management', icon: UserCog, roles: ['superuser'] },
     { id: 'partner-mapping', label: 'Partner Mapping', icon: Link2, roles: ['superuser'] },
     { id: 'approval-management', label: 'Order Approvals', icon: CheckSquare, roles: ['superuser'] },
@@ -114,6 +116,7 @@ const Sidebar = ({ user, activeModule, onModuleChange, isOpen, onToggle }: Sideb
     if (item.id === 'payroll-settings') return canManagePayroll;
     if (item.id === 'my-payslip') return onPayroll;
     if (item.id === 'vat-settings') return canManageVat;
+    if (item.id === 'invoice-branding') return canManageBranding;
     return true;
   });
 
