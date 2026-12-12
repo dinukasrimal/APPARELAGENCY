@@ -55,7 +55,8 @@ Deno.serve(async (req) => {
     // Parse request body — supports these actions:
     //   action: 'create'         → create a new auth user + profile
     //   action: 'reset-link'     → generate a password reset link (no email sent)
-    //   action: 'delete-user'    → delete an auth user + profile
+    //   action: 'delete-user'    → delete the login, keep the profile marked removed
+    //   action: 'deactivate-user' / 'reactivate-user' → block / unblock sign-in
     const body = await req.json();
     const action = body.action ?? 'create';
 
@@ -77,18 +78,94 @@ Deno.serve(async (req) => {
         });
       }
 
-      // Delete the profile row first, then the auth user
-      await adminClient.from('profiles').delete().eq('id', userId);
+      // Records belong to the agency; the worker is only who did the work.
+      // So the login is deleted (they can no longer sign in, and the email is
+      // free again), but the profile is kept and marked removed: every
+      // invoice, order, customer and log stays with its agency and still
+      // shows who did it.
+      const { data: target } = await adminClient
+        .from('profiles')
+        .select('id, removed_at')
+        .eq('id', userId)
+        .maybeSingle();
+      if (!target) {
+        return new Response(JSON.stringify({ error: 'User not found' }), {
+          status: 404,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
 
       const { error: delError } = await adminClient.auth.admin.deleteUser(userId);
-      if (delError) {
-        return new Response(JSON.stringify({ error: delError.message }), {
+      // A login that is already gone is fine; carry on and mark the profile.
+      if (delError && !/not.?found/i.test(delError.message)) {
+        return new Response(JSON.stringify({ error: `Could not remove the login: ${delError.message}` }), {
           status: 400,
           headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         });
       }
 
+      const { error: markError } = await adminClient.rpc('mark_user_removed', {
+        target: userId,
+        removed_by_user: callerUser.id,
+      });
+      if (markError) {
+        return new Response(JSON.stringify({
+          error: `The login was removed, but the profile could not be marked removed: ${markError.message}`,
+        }), {
+          status: 500,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
+
       return new Response(JSON.stringify({ success: true, userId }), {
+        status: 200,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+
+    // ── DEACTIVATE / REACTIVATE USER ─────────────────────────────────────────
+    // Deactivating blocks sign-in and ends existing sessions; nothing else
+    // changes, so reactivating puts the worker straight back as they were.
+    if (action === 'deactivate-user' || action === 'reactivate-user') {
+      const { userId } = body;
+      const makeActive = action === 'reactivate-user';
+      if (!userId) {
+        return new Response(JSON.stringify({ error: 'userId is required' }), {
+          status: 400,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
+      if (!makeActive && userId === callerUser.id) {
+        return new Response(JSON.stringify({ error: 'You cannot deactivate your own account' }), {
+          status: 400,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
+
+      // About a hundred years: Supabase's way of saying "until unbanned".
+      const { error: banError } = await adminClient.auth.admin.updateUserById(userId, {
+        ban_duration: makeActive ? 'none' : '876000h',
+      });
+      if (banError) {
+        return new Response(JSON.stringify({ error: `Could not ${makeActive ? 'reactivate' : 'deactivate'} the login: ${banError.message}` }), {
+          status: 400,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
+
+      const { error: markError } = await adminClient.rpc('set_user_active', {
+        target: userId,
+        make_active: makeActive,
+        changed_by: callerUser.id,
+      });
+      if (markError) {
+        return new Response(JSON.stringify({ error: markError.message }), {
+          status: 500,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
+
+      return new Response(JSON.stringify({ success: true, userId, active: makeActive }), {
         status: 200,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });

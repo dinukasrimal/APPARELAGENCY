@@ -34,6 +34,8 @@ const AreaManagerAgencies = () => {
       supabase
         .from('profiles')
         .select('id, name, email, role')
+        .filter('removed_at', 'is', null)
+        .filter('inactive_at', 'is', null)
         .in('role', ['area_manager', 'sales_manager'])
         .order('name'),
       supabase.from('agencies').select('id, name').order('name'),

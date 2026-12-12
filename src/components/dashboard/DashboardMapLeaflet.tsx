@@ -189,6 +189,8 @@ const DashboardMapLeaflet = ({ user }: DashboardMapLeafletProps) => {
     const { data, error } = await supabase
       .from('profiles')
       .select('id, name, agency_name, role')
+      .filter('removed_at', 'is', null)
+        .filter('inactive_at', 'is', null)
       .neq('role', 'superuser')
       .order('name');
     if (error) {

@@ -55,6 +55,7 @@ const UserFeatureAccess = ({ user }: UserFeatureAccessProps) => {
           supabase
             .from('profiles')
             .select('id, name, email, role, agency_id, agencies(name)')
+            .filter('removed_at', 'is', null)
             .order('name'),
           supabase
             .from('user_feature_access')

@@ -112,6 +112,7 @@ const FuelExpenses = ({ user }: FuelExpensesProps) => {
       const { data, error } = await supabase
         .from('profiles')
         .select('id, name, role, agencies(name)')
+        .filter('removed_at', 'is', null)
         .order('name');
 
       if (error) {

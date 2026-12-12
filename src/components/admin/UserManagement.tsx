@@ -9,9 +9,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
 import { Textarea } from '@/components/ui/textarea';
-import { Users, UserPlus, Building2, Edit, Search, RefreshCw, KeyRound, UserCheck, Trash2 } from 'lucide-react';
+import { Users, UserPlus, Building2, Edit, Search, RefreshCw, KeyRound, UserCheck, Trash2, UserX } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
-import { adminCreateAuthUser, adminCreateAuthUserMinimal, adminGeneratePasswordResetLink, adminDeleteUser, isAdminAvailable } from '@/integrations/supabase/admin';
+import { adminCreateAuthUser, adminCreateAuthUserMinimal, adminGeneratePasswordResetLink, adminDeleteUser, adminSetUserActive, isAdminAvailable } from '@/integrations/supabase/admin';
 import { useToast } from '@/hooks/use-toast';
 
 type UserRole = 'agency' | 'superuser' | 'agent' | 'area_manager' | 'sales_manager';
@@ -24,6 +24,7 @@ interface UserProfile {
   agency_id?: string;
   agency_name?: string;
   created_at: string;
+  inactive_at?: string | null;
 }
 
 interface Agency {
@@ -74,6 +75,8 @@ const UserManagement = ({ user }: UserManagementProps) => {
   const [userToDelete, setUserToDelete] = useState<UserProfile | null>(null);
   const [agencyToDelete, setAgencyToDelete] = useState<Agency | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [userToToggle, setUserToToggle] = useState<UserProfile | null>(null);
+  const [toggling, setToggling] = useState(false);
 
   const isSuperuser = user.role === 'superuser';
   
@@ -99,6 +102,7 @@ const UserManagement = ({ user }: UserManagementProps) => {
       const { data, error } = await supabase
         .from('profiles')
         .select('*')
+        .filter('removed_at', 'is', null)
         .order('created_at', { ascending: false });
 
       if (error) {
@@ -190,8 +194,10 @@ const UserManagement = ({ user }: UserManagementProps) => {
       if (error) throw error;
 
       toast({
-        title: "Success",
-        description: "User role updated successfully",
+        title: "Role changed",
+        description: newRole === 'area_manager' || newRole === 'sales_manager'
+          ? "Their current agency is allocated to them. Add more agencies in Agencies by manager."
+          : "User role updated successfully",
       });
 
       fetchUsers();
@@ -199,8 +205,8 @@ const UserManagement = ({ user }: UserManagementProps) => {
     } catch (error) {
       console.error('Error updating user role:', error);
       toast({
-        title: "Error",
-        description: "Failed to update user role",
+        title: "Could not change the role",
+        description: (error as { message?: string })?.message || "Failed to update user role",
         variant: "destructive",
       });
     }
@@ -327,7 +333,7 @@ const UserManagement = ({ user }: UserManagementProps) => {
       await adminDeleteUser(userToDelete.id);
       toast({
         title: "User Deleted",
-        description: `${userToDelete.name} has been removed.`,
+        description: `${userToDelete.name} can no longer sign in. Their records stay with the agency.`,
       });
       setUserToDelete(null);
       fetchUsers();
@@ -339,6 +345,32 @@ const UserManagement = ({ user }: UserManagementProps) => {
       });
     } finally {
       setDeleting(false);
+    }
+  };
+
+  // Deactivate / reactivate: blocks or restores sign-in, changes nothing else
+  const handleToggleActive = async () => {
+    if (!userToToggle) return;
+    const makeActive = !!userToToggle.inactive_at;
+    try {
+      setToggling(true);
+      await adminSetUserActive(userToToggle.id, makeActive);
+      toast({
+        title: makeActive ? "User Reactivated" : "User Deactivated",
+        description: makeActive
+          ? `${userToToggle.name} can sign in again.`
+          : `${userToToggle.name} can no longer sign in. Nothing else has changed.`,
+      });
+      setUserToToggle(null);
+      fetchUsers();
+    } catch (error) {
+      toast({
+        title: makeActive ? "Reactivate Failed" : "Deactivate Failed",
+        description: error instanceof Error ? error.message : "Something went wrong",
+        variant: "destructive",
+      });
+    } finally {
+      setToggling(false);
     }
   };
 
@@ -729,13 +761,21 @@ const UserManagement = ({ user }: UserManagementProps) => {
         <CardContent>
           <div className="space-y-4">
             {filteredUsers.map((userProfile) => (
-              <div key={userProfile.id} className="flex items-center justify-between p-4 border rounded-lg">
+              <div
+                key={userProfile.id}
+                className={`flex items-center justify-between p-4 border rounded-lg ${userProfile.inactive_at ? 'bg-gray-50 opacity-75' : ''}`}
+              >
                 <div>
                   <div className="flex items-center gap-3">
                     <h4 className="font-semibold">{userProfile.name}</h4>
                     <Badge className={getRoleBadgeColor(userProfile.role)}>
                       {userProfile.role}
                     </Badge>
+                    {userProfile.inactive_at && (
+                      <Badge variant="outline" className="border-gray-400 text-gray-600">
+                        Inactive since {new Date(userProfile.inactive_at).toLocaleDateString()}
+                      </Badge>
+                    )}
                   </div>
                   <p className="text-sm text-gray-600">{userProfile.email}</p>
                   {userProfile.agency_name && (
@@ -797,6 +837,20 @@ const UserManagement = ({ user }: UserManagementProps) => {
                       )}
                     </DialogContent>
                   </Dialog>
+                  {isSuperuser && userProfile.id !== user.id && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setUserToToggle(userProfile)}
+                      className={userProfile.inactive_at
+                        ? 'text-green-700 hover:text-green-800 border-green-300 hover:bg-green-50'
+                        : 'text-gray-700 hover:text-gray-800 border-gray-300 hover:bg-gray-50'}
+                    >
+                      {userProfile.inactive_at
+                        ? <><UserCheck className="h-4 w-4 mr-1" />Reactivate</>
+                        : <><UserX className="h-4 w-4 mr-1" />Deactivate</>}
+                    </Button>
+                  )}
                   {isSuperuser && userProfile.id !== user.id && (
                     <Button
                       variant="outline"
@@ -884,7 +938,10 @@ const UserManagement = ({ user }: UserManagementProps) => {
           <AlertDialogHeader>
             <AlertDialogTitle>Delete User</AlertDialogTitle>
             <AlertDialogDescription>
-              This will permanently delete <strong>{userToDelete?.name}</strong> ({userToDelete?.email}) and their login account. This action cannot be undone.
+              <strong>{userToDelete?.name}</strong> ({userToDelete?.email}) will no longer be able to sign in, and will
+              disappear from user lists. Everything they recorded (customers, orders, invoices, collections, visits and logs)
+              stays with their agency and still shows their name. Customers assigned to them are released so you can give
+              them to another rep. Their login cannot be restored; to bring them back, create a new user.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -895,6 +952,33 @@ const UserManagement = ({ user }: UserManagementProps) => {
               className="bg-red-600 hover:bg-red-700"
             >
               {deleting ? 'Deleting...' : 'Delete User'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Deactivate / Reactivate Confirmation */}
+      <AlertDialog open={!!userToToggle} onOpenChange={(open) => { if (!open) setUserToToggle(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{userToToggle?.inactive_at ? 'Reactivate User' : 'Deactivate User'}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {userToToggle?.inactive_at ? (
+                <><strong>{userToToggle?.name}</strong> will be able to sign in again, with the same role, agency and settings as before.</>
+              ) : (
+                <><strong>{userToToggle?.name}</strong> ({userToToggle?.email}) will be signed out and blocked from signing in.
+                Nothing else changes: their records, agency, targets, payroll settings and assigned customers stay as they are,
+                and you can reactivate them at any time.</>
+              )}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={toggling}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={(e) => { e.preventDefault(); handleToggleActive(); }}
+              disabled={toggling}
+            >
+              {toggling ? 'Saving...' : userToToggle?.inactive_at ? 'Reactivate' : 'Deactivate'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -985,6 +1069,9 @@ const EditUserForm = ({ user, agencies, onSave, onCancel }: EditUserFormProps) =
   const [selectedRole, setSelectedRole] = useState<UserRole>(user.role);
   const [selectedAgency, setSelectedAgency] = useState(user.agency_id || '');
 
+  const needsAgency = selectedRole === 'agent' || selectedRole === 'agency';
+  const isManager = selectedRole === 'area_manager' || selectedRole === 'sales_manager';
+
   const handleSave = () => {
     const agency = agencies.find(a => a.id === selectedAgency);
     onSave(
@@ -1043,8 +1130,16 @@ const EditUserForm = ({ user, agencies, onSave, onCancel }: EditUserFormProps) =
         </div>
       )}
 
+      {isManager && (
+        <p className="text-sm text-gray-600 bg-blue-50 border border-blue-200 rounded p-2">
+          A manager works across the agencies allocated to them.
+          {user.agency_name ? ` ${user.agency_name} will be allocated now if they have none;` : ''} add
+          more in <strong>Agencies by manager</strong>.
+        </p>
+      )}
+
       <div className="flex gap-2 pt-4">
-        <Button onClick={handleSave} className="flex-1">
+        <Button onClick={handleSave} className="flex-1" disabled={needsAgency && !selectedAgency}>
           Save Changes
         </Button>
         <Button variant="outline" onClick={onCancel} className="flex-1">

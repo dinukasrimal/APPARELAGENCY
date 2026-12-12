@@ -37,3 +37,20 @@ export const chunkArray = <T>(items: T[], size: number): T[][] => {
 
   return chunks;
 };
+
+// Fetch rows matching a list of ids without building an over-long URL.
+// `.in('col', ids)` puts every id in the request address; a few hundred UUIDs
+// pushes it past the server's limit and the request fails outright. This
+// splits the ids into batches (and pages each batch), then joins the results.
+export const fetchAllRowsByIds = async <T>(
+  ids: string[],
+  createQuery: (idsChunk: string[]) => any,
+  chunkSize = 150
+): Promise<T[]> => {
+  const unique = Array.from(new Set(ids.filter(Boolean)));
+  const rows: T[] = [];
+  for (const idsChunk of chunkArray(unique, chunkSize)) {
+    rows.push(...(await fetchAllSupabaseRows<T>(() => createQuery(idsChunk))));
+  }
+  return rows;
+};

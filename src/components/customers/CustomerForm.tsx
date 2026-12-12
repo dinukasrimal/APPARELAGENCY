@@ -77,6 +77,8 @@ const CustomerForm = ({ user, customer, onSubmit, onCancel, agencyOptions, defau
     supabase
       .from('profiles')
       .select('id, name, role')
+      .filter('removed_at', 'is', null)
+        .filter('inactive_at', 'is', null)
       .eq('agency_id', formData.agencyId)
       .in('role', ['agent', 'agency'])
       .order('name')

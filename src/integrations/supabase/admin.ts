@@ -114,6 +114,29 @@ export async function adminDeleteUser(userId: string): Promise<void> {
   if (data?.error) throw new Error(data.error);
 }
 
+// Block or unblock sign-in. Nothing else about the worker changes, so
+// reactivating puts them straight back as they were.
+export async function adminSetUserActive(userId: string, active: boolean): Promise<void> {
+  const headers = await getAuthHeaders();
+  const { data, error } = await supabase.functions.invoke('create-user', {
+    body: { action: active ? 'reactivate-user' : 'deactivate-user', userId },
+    headers,
+  });
+
+  if (error) {
+    let serverMessage: string | undefined;
+    try {
+      const ctx = (error as { context?: { json?: () => Promise<{ error?: string }> } }).context;
+      serverMessage = (await ctx?.json?.())?.error;
+    } catch {
+      // body was empty or not JSON; fall back to the generic message
+    }
+    if (serverMessage) throw new Error(serverMessage);
+    throw new Error(error.message ?? 'Edge Function error');
+  }
+  if (data?.error) throw new Error(data.error);
+}
+
 // Always available now — Edge Function handles auth
 export const isAdminAvailable = () => true;
 

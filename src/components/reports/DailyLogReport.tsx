@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { User } from '@/types/auth';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -15,7 +15,7 @@ import { useToast } from '@/hooks/use-toast';
 import LeafletMap from '@/components/dashboard/LeafletMap';
 import ImageModal from '@/components/ui/image-modal';
 import { thumbnailUrl } from '@/utils/imageUrl';
-import { chunkArray, fetchAllSupabaseRows } from '@/utils/supabasePagination';
+import { chunkArray, fetchAllSupabaseRows, fetchAllRowsByIds } from '@/utils/supabasePagination';
 import { isWithinSriLanka } from '@/utils/geoBounds';
 
 interface DailyLogEntry {
@@ -80,9 +80,17 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
   const [selectedMonth, setSelectedMonth] = useState<Date>(new Date());
   const [startDate, setStartDate] = useState(new Date().toISOString().split('T')[0]);
   const [endDate, setEndDate] = useState(new Date().toISOString().split('T')[0]);
-  const picksAgencyAndUser = user.role === 'superuser' || user.role === 'area_manager';
-  const [selectedAgency, setSelectedAgency] = useState<string>(picksAgencyAndUser ? '' : user.agencyId || '');
-  const [selectedUser, setSelectedUser] = useState<string>(picksAgencyAndUser ? 'all' : user.id);
+  // Head office, area managers and sales managers choose the agency; they and
+  // an agency manager can look at everyone in it. An agent sees only their own.
+  const access = useAccess(user);
+  const picksAgency = access.worksAcrossAgencies;
+  const picksUser = picksAgency || user.role === 'agency';
+  const [selectedAgency, setSelectedAgency] = useState<string>(picksAgency ? '' : user.agencyId || '');
+  const [selectedUser, setSelectedUser] = useState<string>(picksUser ? 'all' : user.id);
+  // "all" is a choice in the picker, not a person: it means no user filter.
+  // Treating it as a user id matched nothing, so managers saw an empty log.
+  const resolveUserFilter = () =>
+    picksUser && selectedUser === 'all' ? undefined : (selectedUser && selectedUser !== 'all' ? selectedUser : user.id);
   const [logEntries, setLogEntries] = useState<DailyLogEntry[]>([]);
   const [datesWithLogs, setDatesWithLogs] = useState<Set<string>>(new Set());
   const [daysWorked, setDaysWorked] = useState<number>(0);
@@ -93,13 +101,16 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
   const [selectedImage, setSelectedImage] = useState<{ url: string; title: string } | null>(null);
   const [timeRoutes, setTimeRoutes] = useState<TimeRoutePath[]>([]);
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  // Each load gets a number; only the latest one may update the screen. A slow
+  // answer for a day you've already moved away from is ignored.
+  const loadSeq = useRef(0);
   const [entryToDelete, setEntryToDelete] = useState<DailyLogEntry | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const { toast } = useToast();
 
   // Deleting an activity is now a permission head office grants, rather than
   // a hard-coded role check — the example they asked to control first.
-  const access = useAccess(user);
   const canDelete = access.can('activity_log.delete_entry');
 
   // Re-run the current view's fetch after a delete.
@@ -162,13 +173,15 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
   };
 
   useEffect(() => {
-    if (user.role === 'superuser') {
+    if (access.loading) return;
+    if (picksAgency) {
       fetchAgencies();
     } else {
       setSelectedAgency(user.agencyId!);
       fetchUsersForAgency(user.agencyId!);
     }
-  }, [user]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, access.loading, picksAgency, access.agencyIds.join(',')]);
 
   useEffect(() => {
     if (selectedAgency) {
@@ -201,13 +214,17 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
 
   const fetchAgencies = async () => {
     try {
-      const { data, error } = await supabase
+      let query = supabase
         .from('agencies')
         .select('id, name')
         .order('name');
-      
+      // A manager picks only from the agencies allocated to them.
+      if (!access.isSuperuser) query = query.in('id', access.agencyIds);
+
+      const { data, error } = await query;
       if (error) throw error;
       setAgencies(data || []);
+      if (!access.isSuperuser && (data || []).length === 1) setSelectedAgency(data![0].id);
     } catch (error) {
       console.error('Error fetching agencies:', error);
     }
@@ -274,7 +291,7 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
       const datesSet = new Set<string>();
       
       // Apply user filter if not superuser or specific user selected
-      const userFilter = user.role === 'superuser' && selectedUser === 'all' ? undefined : (selectedUser || user.id);
+      const userFilter = resolveUserFilter();
       
       // Time tracking dates
       let timeQuery = supabase
@@ -416,8 +433,8 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
     const soCreatedById = new Map<string, string>();
     const soTotalById = new Map<string, number>();
     if (soIds.length > 0) {
-      const soRows = await fetchAllSupabaseRows<{ id: string; created_at: string | null; total: number | null }>(
-        () => supabase.from('sales_orders').select('id, created_at, total').in('id', soIds)
+      const soRows = await fetchAllRowsByIds<{ id: string; created_at: string | null; total: number | null }>(
+        soIds, (idsChunk) => supabase.from('sales_orders').select('id, created_at, total').in('id', idsChunk)
       );
       soRows.forEach((s) => {
         if (s.created_at) soCreatedById.set(s.id, s.created_at);
@@ -431,13 +448,13 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
     const invoiceEntryIds = entries.filter((e) => e.type === 'invoice').map((e) => e.id);
 
     const soItems = soEntryIds.length > 0
-      ? await fetchAllSupabaseRows<{ sales_order_id: string; product_id: string | null; total: number | null }>(
-          () => supabase.from('sales_order_items').select('sales_order_id, product_id, total').in('sales_order_id', soEntryIds)
+      ? await fetchAllRowsByIds<{ sales_order_id: string; product_id: string | null; total: number | null }>(
+          soEntryIds, (idsChunk) => supabase.from('sales_order_items').select('sales_order_id, product_id, total').in('sales_order_id', idsChunk)
         )
       : [];
     const invoiceItems = invoiceEntryIds.length > 0
-      ? await fetchAllSupabaseRows<{ invoice_id: string; product_id: string | null; total: number | null }>(
-          () => supabase.from('invoice_items').select('invoice_id, product_id, total').in('invoice_id', invoiceEntryIds)
+      ? await fetchAllRowsByIds<{ invoice_id: string; product_id: string | null; total: number | null }>(
+          invoiceEntryIds, (idsChunk) => supabase.from('invoice_items').select('invoice_id, product_id, total').in('invoice_id', idsChunk)
         )
       : [];
 
@@ -446,8 +463,8 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
     ));
     const categoryByProductId = new Map<string, string>();
     if (productIds.length > 0) {
-      const productRows = await fetchAllSupabaseRows<{ id: string; category: string | null }>(
-        () => supabase.from('products').select('id, category').in('id', productIds)
+      const productRows = await fetchAllRowsByIds<{ id: string; category: string | null }>(
+        productIds, (idsChunk) => supabase.from('products').select('id, category').in('id', idsChunk)
       );
       productRows.forEach((p) => { categoryByProductId.set(p.id, p.category || 'Uncategorized'); });
     }
@@ -544,8 +561,14 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
   };
 
   const fetchDailyLogs = async (dateStr: string) => {
+    const seq = ++loadSeq.current;
     setLoading(true);
     setTimeRoutes([]);
+    // Clear the previous day straight away. Before, a day that failed to load
+    // left the last good day on screen, so it looked like every day had it.
+    setLogEntries([]);
+    setSelectedEntryId(null);
+    setLoadError(null);
     try {
       const entries: DailyLogEntry[] = [];
 
@@ -558,7 +581,7 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
       const endDate = utcEndDate.toISOString();
       
       const agencyFilter = selectedAgency;
-      const userFilter = user.role === 'superuser' && selectedUser === 'all' ? undefined : (selectedUser || user.id);
+      const userFilter = resolveUserFilter();
 
       // Fetch time tracking (clock in/out)
       let timeQuery = supabase
@@ -571,7 +594,9 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
         timeQuery = timeQuery.eq('user_id', userFilter);
       }
 
-      const { data: timeData } = await timeQuery;
+      const { data: timeData, error: timeDataError } = await timeQuery;
+
+      if (timeDataError) throw timeDataError;
 
       const routesForDay: TimeRoutePath[] = [];
 
@@ -658,7 +683,7 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
         }
       });
 
-      setTimeRoutes(routesForDay);
+      if (seq === loadSeq.current) setTimeRoutes(routesForDay);
 
       // Fetch customers visited
       let customerQuery = supabase
@@ -674,7 +699,9 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
         customerQuery = customerQuery.eq('created_by', userFilter);
       }
 
-      const { data: customers } = await customerQuery;
+      const { data: customers, error: customersError } = await customerQuery;
+
+      if (customersError) throw customersError;
 
       customers?.forEach(customer => {
         const user = users.find(u => u.id === customer.created_by);
@@ -706,7 +733,9 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
         npQuery = npQuery.eq('user_id', userFilter);
       }
 
-      const { data: npVisits } = await npQuery;
+      const { data: npVisits, error: npVisitsError } = await npQuery;
+
+      if (npVisitsError) throw npVisitsError;
 
       npVisits?.forEach(visit => {
         const user = users.find(u => u.id === visit.user_id);
@@ -740,7 +769,9 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
         soQuery = soQuery.eq('created_by', userFilter);
       }
 
-      const { data: orders } = await soQuery;
+      const { data: orders, error: ordersError } = await soQuery;
+
+      if (ordersError) throw ordersError;
 
       orders?.forEach(order => {
         const user = users.find(u => u.id === order.created_by);
@@ -815,7 +846,9 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
         .not('delivery_latitude', 'is', null)
         .not('delivery_longitude', 'is', null);
 
-      const { data: deliveries } = await deliveryQuery;
+      const { data: deliveries, error: deliveriesError } = await deliveryQuery;
+
+      if (deliveriesError) throw deliveriesError;
 
       deliveries?.forEach((delivery: any) => {
         const agency = agencies.find(a => a.id === delivery.agency_id);
@@ -848,7 +881,9 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
         collectionQuery = collectionQuery.eq('created_by', userFilter);
       }
 
-      const { data: collections } = await collectionQuery;
+      const { data: collections, error: collectionsError } = await collectionQuery;
+      
+      if (collectionsError) throw collectionsError;
       
       collections?.forEach((collection, index) => {
         const user = users.find(u => u.id === collection.created_by);
@@ -870,7 +905,13 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
       });
 
       // Attach customer photos + days-to-convert before sorting
-      await enrichEntries(entries, agencyFilter);
+      // Photos, categories and in-shop checks are extras: if they fail, still
+      // show the activities themselves.
+      try {
+        await enrichEntries(entries, agencyFilter);
+      } catch (enrichError) {
+        console.warn('Daily log extras failed to load:', enrichError);
+      }
 
       // Sort entries by timestamp and assign order numbers
       entries.sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
@@ -878,17 +919,25 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
         entry.orderNumber = index + 1;
       });
 
+      if (seq !== loadSeq.current) return;
       setLogEntries(entries);
     } catch (error) {
       console.error('Error fetching daily logs:', error);
+      if (seq === loadSeq.current) {
+        setLoadError(error instanceof Error ? error.message : String((error as { message?: string })?.message ?? error));
+      }
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
   };
 
   const fetchDateRangeLogs = async () => {
+    const seq = ++loadSeq.current;
     setLoading(true);
     setTimeRoutes([]);
+    setLogEntries([]);
+    setSelectedEntryId(null);
+    setLoadError(null);
     try {
       const entries: DailyLogEntry[] = [];
       
@@ -902,7 +951,7 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
       const endDateTime = utcEndDate.toISOString();
       
       const agencyFilter = selectedAgency;
-      const userFilter = user.role === 'superuser' && selectedUser === 'all' ? undefined : (selectedUser || user.id);
+      const userFilter = resolveUserFilter();
 
       // Get all dates in range
       const start = new Date(startDate);
@@ -924,7 +973,9 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
         timeQuery = timeQuery.eq('user_id', userFilter);
       }
 
-      const { data: timeData } = await timeQuery;
+      const { data: timeData, error: timeDataError } = await timeQuery;
+
+      if (timeDataError) throw timeDataError;
 
       const routesForRange: TimeRoutePath[] = [];
 
@@ -1014,7 +1065,9 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
         customerQuery = customerQuery.eq('created_by', userFilter);
       }
 
-      const { data: customers } = await customerQuery;
+      const { data: customers, error: customersError } = await customerQuery;
+
+      if (customersError) throw customersError;
 
       customers?.forEach(customer => {
         const user = users.find(u => u.id === customer.created_by);
@@ -1045,7 +1098,9 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
         npQuery = npQuery.eq('user_id', userFilter);
       }
 
-      const { data: npVisits } = await npQuery;
+      const { data: npVisits, error: npVisitsError } = await npQuery;
+
+      if (npVisitsError) throw npVisitsError;
 
       npVisits?.forEach(visit => {
         const user = users.find(u => u.id === visit.user_id);
@@ -1078,7 +1133,9 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
         soQuery = soQuery.eq('created_by', userFilter);
       }
 
-      const { data: orders } = await soQuery;
+      const { data: orders, error: ordersError } = await soQuery;
+
+      if (ordersError) throw ordersError;
 
       orders?.forEach(order => {
         const user = users.find(u => u.id === order.created_by);
@@ -1152,7 +1209,9 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
         .not('delivery_latitude', 'is', null)
         .not('delivery_longitude', 'is', null);
 
-      const { data: deliveries } = await deliveryQuery;
+      const { data: deliveries, error: deliveriesError } = await deliveryQuery;
+
+      if (deliveriesError) throw deliveriesError;
 
       deliveries?.forEach((delivery: any) => {
         const agency = agencies.find(a => a.id === delivery.agency_id);
@@ -1185,7 +1244,9 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
         collectionQuery = collectionQuery.eq('created_by', userFilter);
       }
 
-      const { data: collections } = await collectionQuery;
+      const { data: collections, error: collectionsError } = await collectionQuery;
+      
+      if (collectionsError) throw collectionsError;
       
       collections?.forEach((collection, index) => {
         const user = users.find(u => u.id === collection.created_by);
@@ -1207,7 +1268,13 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
       });
 
       // Attach customer photos + days-to-convert before sorting
-      await enrichEntries(entries, agencyFilter);
+      // Photos, categories and in-shop checks are extras: if they fail, still
+      // show the activities themselves.
+      try {
+        await enrichEntries(entries, agencyFilter);
+      } catch (enrichError) {
+        console.warn('Daily log extras failed to load:', enrichError);
+      }
 
       // Sort entries by timestamp and assign order numbers
       entries.sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
@@ -1215,12 +1282,16 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
         entry.orderNumber = index + 1;
       });
 
+      if (seq !== loadSeq.current) return;
       setLogEntries(entries);
       setTimeRoutes(routesForRange);
     } catch (error) {
       console.error('Error fetching date range logs:', error);
+      if (seq === loadSeq.current) {
+        setLoadError(error instanceof Error ? error.message : String((error as { message?: string })?.message ?? error));
+      }
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
   };
 
@@ -1382,7 +1453,7 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
               </>
             )}
 
-            {picksAgencyAndUser && (
+            {picksAgency && (
               <div>
                 <label className="block text-sm font-medium mb-2">Agency</label>
                 <Select value={selectedAgency} onValueChange={setSelectedAgency}>
@@ -1400,7 +1471,7 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
               </div>
             )}
 
-            {picksAgencyAndUser && (
+            {picksUser && (
               <div>
                 <label className="block text-sm font-medium mb-2">User (Optional)</label>
                 <Select value={selectedUser} onValueChange={setSelectedUser}>
@@ -1531,6 +1602,10 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
                 <CardContent>
                   {loading ? (
                     <div className="text-center py-8">Loading...</div>
+                  ) : loadError ? (
+                    <div className="text-center py-8 text-red-600 text-sm">
+                      Could not load the activities: {loadError}
+                    </div>
                   ) : logEntries.length === 0 ? (
                     <div className="text-center py-8 text-gray-500">
                       No activities found for this date
@@ -1623,7 +1698,7 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
                                     {entry.categoryBreakdown.map(c => `${c.category}: LKR ${c.amount.toLocaleString()}`).join(' · ')}
                                   </div>
                                 )}
-                                {user.role === 'superuser' && entry.userName && <div>User: {entry.userName}</div>}
+                                {picksUser && entry.userName && <div>User: {entry.userName}</div>}
                               </div>
                             </div>
                             {(entry.type === 'invoice' || entry.type === 'delivery') && entry.daysToConvert !== undefined && (
@@ -1764,6 +1839,10 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
           <CardContent>
             {loading ? (
               <div className="text-center py-8">Loading logs...</div>
+            ) : loadError ? (
+              <div className="text-center py-8 text-red-600 text-sm">
+                Could not load the activities: {loadError}
+              </div>
             ) : logEntries.length === 0 ? (
               <div className="text-center py-8 text-gray-500">
                 No activities found for the selected date range and filters
@@ -1857,7 +1936,7 @@ const DailyLogReport = ({ user, onBack }: DailyLogReportProps) => {
                               {entry.categoryBreakdown.map(c => `${c.category}: LKR ${c.amount.toLocaleString()}`).join(' · ')}
                             </div>
                           )}
-                          {user.role === 'superuser' && entry.userName && (
+                          {picksUser && entry.userName && (
                             <div>User: {entry.userName}</div>
                           )}
                           <div>Agency: {entry.agencyName}</div>

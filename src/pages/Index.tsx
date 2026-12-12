@@ -29,7 +29,7 @@ const Index = () => {
       
       const { data, error } = await supabase
         .from('profiles')
-        .select('id, name, role, agency_id, agency_name')
+        .select('id, name, role, agency_id, agency_name, inactive_at, removed_at')
         .eq('id', user.id)
         .single();
 
@@ -43,6 +43,11 @@ const Index = () => {
           agency_id: user.user_metadata?.agency_id,
           agency_name: user.user_metadata?.agency_name
         });
+      } else if (data && ((data as { inactive_at?: string | null }).inactive_at || (data as { removed_at?: string | null }).removed_at)) {
+        // Deactivated or removed: a session that was already open on this
+        // device must not carry on working.
+        window.alert('Your account has been deactivated. Please contact head office.');
+        await signOut();
       } else {
         console.log('Profile data fetched:', data);
         setProfile(data);

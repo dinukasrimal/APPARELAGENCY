@@ -116,7 +116,7 @@ const PayrollSettings = ({ user }: Props) => {
         loadUserSettings(),
         loadTiers(),
         loadLastActive(),
-        supabase.from('profiles').select('id, name, role, agencies(name)').order('name'),
+        supabase.from('profiles').select('id, name, role, agencies(name)').filter('removed_at', 'is', null).order('name'),
       ]);
 
       if (p.error) throw p.error;

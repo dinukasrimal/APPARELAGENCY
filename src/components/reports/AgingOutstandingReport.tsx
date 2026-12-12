@@ -8,7 +8,7 @@ import { Switch } from '@/components/ui/switch';
 import { Badge } from '@/components/ui/badge';
 import { ArrowLeft, ChevronDown, ChevronRight, Download, FileWarning, Receipt, WalletCards } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
-import { fetchAllSupabaseRows } from '@/utils/supabasePagination';
+import { fetchAllSupabaseRows, fetchAllRowsByIds } from '@/utils/supabasePagination';
 import { roundMoney } from '@/utils/money';
 import { useToast } from '@/hooks/use-toast';
 
@@ -174,57 +174,57 @@ const AgingOutstandingReport = ({ user, onBack }: AgingOutstandingReportProps) =
           invoiceDisplayNumbers.set(invoice.id, `${prefix}${String(next).padStart(3, '0')}`);
         });
 
-      const allocations = await fetchAllSupabaseRows<{
+      const allocations = await fetchAllRowsByIds<{
         invoice_id: string;
         collection_id: string;
         allocated_amount: number;
-      }>(() =>
+      }>(invoiceIds, (idsChunk) =>
         supabase
           .from('collection_allocations')
           .select('invoice_id, collection_id, allocated_amount')
-          .in('invoice_id', invoiceIds)
+          .in('invoice_id', idsChunk)
       );
 
       const collectionIds = Array.from(new Set(allocations.map(allocation => allocation.collection_id)));
       const collections = collectionIds.length > 0
-        ? await fetchAllSupabaseRows<{
+        ? await fetchAllRowsByIds<{
             id: string;
             total_amount: number;
             cash_amount: number | null;
             cash_discount: number | null;
-          }>(() =>
+          }>(collectionIds, (idsChunk) =>
             supabase
               .from('collections')
               .select('id, total_amount, cash_amount, cash_discount')
-              .in('id', collectionIds)
+              .in('id', idsChunk)
           )
         : [];
 
       const cheques = collectionIds.length > 0
-        ? await fetchAllSupabaseRows<{
+        ? await fetchAllRowsByIds<{
             collection_id: string;
             amount: number;
             cheque_date: string;
             status: string | null;
-          }>(() =>
+          }>(collectionIds, (idsChunk) =>
             supabase
               .from('collection_cheques')
               .select('collection_id, amount, cheque_date, status')
-              .in('collection_id', collectionIds)
+              .in('collection_id', idsChunk)
           )
         : [];
 
       // Return credit, as applied to each invoice. A return that hasn't been
       // applied yet doesn't reduce anybody's ageing — the money is still owed
       // until someone puts the credit against an invoice.
-      const returns = await fetchAllSupabaseRows<{
+      const returns = await fetchAllRowsByIds<{
         invoice_id: string | null;
         amount: number | null;
-      }>(() =>
+      }>(invoiceIds, (idsChunk) =>
         supabase
           .from('return_credit_allocations')
           .select('invoice_id, amount')
-          .in('invoice_id', invoiceIds)
+          .in('invoice_id', idsChunk)
       );
 
       const chequesByCollection = new Map<string, typeof cheques>();

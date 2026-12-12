@@ -58,7 +58,7 @@ import { useToast } from '@/hooks/use-toast';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
 import AgencySelector from '@/components/common/AgencySelector';
-import { chunkArray, fetchAllSupabaseRows } from '@/utils/supabasePagination';
+import { chunkArray, fetchAllSupabaseRows, fetchAllRowsByIds } from '@/utils/supabasePagination';
 import { getDisplayInvoiceNumber } from '@/utils/invoiceNumber';
 import { groupBy } from '@/utils/groupBy';
 
@@ -517,27 +517,37 @@ const SalesOrders = ({ user }: SalesOrdersProps) => {
               )
             )
           ),
-          supabase
-            .from('deliveries')
-            .select(`
-              id, invoice_id, delivery_agent_id, agency_id, status,
-              scheduled_date, delivered_at, delivery_latitude, delivery_longitude,
-              delivery_signature, delivery_notes, received_by_name, received_by_phone,
-              created_at, created_by, updated_at
-            `)
-            .in('invoice_id', invoiceIds)
-            .order('created_at', { ascending: false }),
-          supabase
-            .from('collection_allocations')
-            .select('invoice_id, allocated_amount')
-            .in('invoice_id', invoiceIds),
+          // Batched: a few hundred invoice ids in one request is too long
+          // for the server and the whole screen fails to load.
+          fetchAllRowsByIds<any>(invoiceIds, (idsChunk) =>
+            supabase
+              .from('deliveries')
+              .select(`
+                id, invoice_id, delivery_agent_id, agency_id, status,
+                scheduled_date, delivered_at, delivery_latitude, delivery_longitude,
+                delivery_signature, delivery_notes, received_by_name, received_by_phone,
+                created_at, created_by, updated_at
+              `)
+              .in('invoice_id', idsChunk)
+          ).then((rows) => ({
+            data: rows.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || ''))),
+            error: null as null | Error,
+          })),
+          fetchAllRowsByIds<any>(invoiceIds, (idsChunk) =>
+            supabase
+              .from('collection_allocations')
+              .select('invoice_id, allocated_amount')
+              .in('invoice_id', idsChunk)
+          ).then((rows) => ({ data: rows })),
           // Return credit applied to these invoices. A return no longer points
           // at an invoice itself; this is the only thing that reduces what a
           // customer owes on account of goods sent back.
-          supabase
-            .from('return_credit_allocations')
-            .select('invoice_id, amount')
-            .in('invoice_id', invoiceIds)
+          fetchAllRowsByIds<any>(invoiceIds, (idsChunk) =>
+            supabase
+              .from('return_credit_allocations')
+              .select('invoice_id, amount')
+              .in('invoice_id', idsChunk)
+          ).then((rows) => ({ data: rows })),
         ]);
 
         if (deliveriesResult.error) throw deliveriesResult.error;
