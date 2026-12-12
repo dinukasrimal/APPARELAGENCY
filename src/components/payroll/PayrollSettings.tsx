@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
 import { ShieldAlert, Plus, Trash2, Save, Loader2, Percent, Landmark } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
@@ -13,6 +14,7 @@ import { useAccess } from '@/hooks/useAccess';
 import {
   CommissionTier,
   PayrollSettings as Settings,
+  AttendanceDeductionMode,
   PayrollUserSettings,
   LastActive,
   loadLastActive,
@@ -21,6 +23,7 @@ import {
   loadUserSettings,
 } from '@/services/payroll.service';
 import { PAYEE_NAME_WIDTH } from '@/services/bank-slip.service';
+import PayrollDeductions from './PayrollDeductions';
 
 interface Props {
   user: User;
@@ -29,6 +32,7 @@ interface Props {
 interface Person {
   id: string;
   name: string;
+  email: string | null;
   role: string;
   agencyName: string | null;
 }
@@ -84,6 +88,7 @@ const blankRow = (userId: string): PayrollUserSettings => ({
   specialAllowance: 0,
   foodAllowance: 0,
   lodgingAllowance: 0,
+  attendanceAllowance: 0,
   mandatoryActivityCount: 0,
   excusedDaysAllowed: null,
   epfApplicable: true,
@@ -116,7 +121,7 @@ const PayrollSettings = ({ user }: Props) => {
         loadUserSettings(),
         loadTiers(),
         loadLastActive(),
-        supabase.from('profiles').select('id, name, role, agencies(name)').filter('removed_at', 'is', null).order('name'),
+        supabase.from('profiles').select('id, name, email, role, inactive_at, agencies(name)').filter('removed_at', 'is', null).order('name'),
       ]);
 
       if (p.error) throw p.error;
@@ -125,16 +130,22 @@ const PayrollSettings = ({ user }: Props) => {
       setTiers(t);
       setLastActive(la);
       setRows(new Map(us.map((r) => [r.userId, r])));
+      // Inactive users are hidden, unless they are still switched on for
+      // payroll: then they stay visible so they can be taken off it.
+      const onPayroll = new Set(us.filter((r) => r.inPayroll).map((r) => r.userId));
       setPeople(
-        ((p.data ?? []) as Record<string, unknown>[]).map((r) => {
+        ((p.data ?? []) as Record<string, unknown>[])
+          .filter((r) => !r.inactive_at || onPayroll.has(String(r.id)))
+          .map((r) => {
           const agency = r.agencies as { name?: string } | null;
           return {
             id: String(r.id),
             name: String(r.name ?? '(unnamed)'),
+            email: r.email ? String(r.email) : null,
             role: String(r.role ?? ''),
             agencyName: agency?.name ?? null,
           };
-        }),
+          }),
       );
     } catch (error) {
       console.error('Error loading payroll settings:', error);
@@ -165,6 +176,13 @@ const PayrollSettings = ({ user }: Props) => {
           epf_employee_rate: settings.epfEmployeeRate,
           epf_employer_rate: settings.epfEmployerRate,
           etf_employer_rate: settings.etfEmployerRate,
+          no_pay_cuts_basic: settings.noPayCutsBasic,
+          no_pay_cuts_special: settings.noPayCutsSpecial,
+          no_pay_cuts_food: settings.noPayCutsFood,
+          no_pay_cuts_lodging: settings.noPayCutsLodging,
+          attendance_deduction_mode: settings.attendanceDeductionMode,
+          attendance_deduction_per_day: settings.attendanceDeductionPerDay,
+          attendance_grace_days: settings.attendanceGraceDays,
           slip_payer_bank_code: settings.slipPayerBankCode,
           slip_payer_branch_code: settings.slipPayerBranchCode,
           slip_payer_account_number: settings.slipPayerAccountNumber,
@@ -214,6 +232,7 @@ const PayrollSettings = ({ user }: Props) => {
             special_allowance: row.specialAllowance,
             food_allowance: row.foodAllowance,
             lodging_allowance: row.lodgingAllowance,
+            attendance_allowance: row.attendanceAllowance,
             mandatory_activity_count: row.mandatoryActivityCount,
             excused_days_allowed: row.excusedDaysAllowed,
             epf_applicable: row.epfApplicable,
@@ -301,6 +320,7 @@ const PayrollSettings = ({ user }: Props) => {
     return people.filter(
       (p) =>
         p.name.toLowerCase().includes(q) ||
+        (p.email ?? '').toLowerCase().includes(q) ||
         (p.agencyName ?? '').toLowerCase().includes(q) ||
         (ROLE_LABELS[p.role] ?? p.role).toLowerCase().includes(q),
     );
@@ -355,8 +375,8 @@ const PayrollSettings = ({ user }: Props) => {
           <CardDescription>
             A day counts as worked when the person was at work and logged at least their mandatory
             number of activities. Days that fall short are covered first by a named decision, then by
-            the allowance below. Anything left over reduces pay for that day, pro-rata across basic
-            and every allowance.
+            the allowance below. Anything left over is a no-pay day, deducted the way you set under
+            "How deductions work".
           </CardDescription>
         </CardHeader>
         <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
@@ -421,6 +441,102 @@ const PayrollSettings = ({ user }: Props) => {
               onChange={(e) => setSettings({ ...settings, etfEmployerRate: Number(e.target.value) })}
             />
             <p className="mt-1 text-xs text-slate-500">Company cost, not a deduction.</p>
+          </div>
+          <div className="rounded-md border border-slate-200 bg-slate-50 p-3 sm:col-span-2 lg:col-span-5">
+            <p className="text-sm font-semibold text-slate-800">How deductions work</p>
+            <p className="mt-1 text-xs text-slate-500">
+              A no-pay day costs one day's share ({'÷'} {settings.requiredWorkingDays} required days) of
+              every component switched on here. A component switched off is paid in full whatever the
+              attendance.
+            </p>
+            <div className="mt-3 flex flex-wrap gap-x-6 gap-y-2">
+              {(
+                [
+                  ['noPayCutsBasic', 'Basic'],
+                  ['noPayCutsSpecial', 'Special allowance'],
+                  ['noPayCutsFood', 'Food allowance'],
+                  ['noPayCutsLodging', 'Lodging allowance'],
+                ] as const
+              ).map(([key, label]) => (
+                <label key={key} className="flex items-center gap-2 text-sm">
+                  <Switch
+                    checked={settings[key]}
+                    onCheckedChange={(v) => setSettings({ ...settings, [key]: v })}
+                  />
+                  {label}
+                </label>
+              ))}
+            </div>
+
+            <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div>
+                <Label>Attendance allowance is lost</Label>
+                <Select
+                  value={settings.attendanceDeductionMode}
+                  onValueChange={(v) =>
+                    setSettings({ ...settings, attendanceDeductionMode: v as AttendanceDeductionMode })
+                  }
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="forfeit">All of it, on any no-pay day</SelectItem>
+                    <SelectItem value="pro_rata">Pro-rata, a day's share per no-pay day</SelectItem>
+                    <SelectItem value="per_day">A fixed amount per no-pay day</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              {settings.attendanceDeductionMode === 'per_day' && (
+                <div>
+                  <Label>Amount cut per no-pay day</Label>
+                  <Input
+                    type="number"
+                    min="0"
+                    value={settings.attendanceDeductionPerDay}
+                    onChange={(e) =>
+                      setSettings({ ...settings, attendanceDeductionPerDay: Number(e.target.value) })
+                    }
+                  />
+                </div>
+              )}
+              <div>
+                <Label>No-pay days forgiven first</Label>
+                <Input
+                  type="number"
+                  min="0"
+                  max="31"
+                  value={settings.attendanceGraceDays}
+                  onChange={(e) =>
+                    setSettings({ ...settings, attendanceGraceDays: Number(e.target.value) })
+                  }
+                />
+                <p className="mt-1 text-xs text-slate-500">
+                  For the attendance allowance only. 0 means the first no-pay day already counts.
+                </p>
+              </div>
+            </div>
+            <p className="mt-3 text-xs text-slate-600">
+              Example, allowance 5,000 and 2 no-pay days:{' '}
+              <strong>
+                {(() => {
+                  const charged = Math.max(0, 2 - settings.attendanceGraceDays);
+                  let cut = 0;
+                  if (charged > 0) {
+                    if (settings.attendanceDeductionMode === 'forfeit') cut = 5000;
+                    else if (settings.attendanceDeductionMode === 'per_day')
+                      cut = settings.attendanceDeductionPerDay * charged;
+                    else
+                      cut = settings.requiredWorkingDays > 0
+                        ? (5000 / settings.requiredWorkingDays) * charged
+                        : 5000;
+                  }
+                  cut = Math.min(5000, cut);
+                  return `${cut.toLocaleString(undefined, { maximumFractionDigits: 2 })} cut, ${(5000 - cut).toLocaleString(undefined, { maximumFractionDigits: 2 })} paid`;
+                })()}
+              </strong>
+              . The allowance can never be cut below zero, so it never eats into salary.
+            </p>
           </div>
           <div className="sm:col-span-2 lg:col-span-5">
             <p className="mb-2 text-xs text-slate-500">
@@ -649,7 +765,10 @@ const PayrollSettings = ({ user }: Props) => {
                 >
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <p className="font-medium text-slate-800">{p.name}</p>
+                      <p className="font-medium text-slate-800">
+                        {p.name}
+                        {p.email && <span className="ml-2 text-xs font-normal text-slate-500">{p.email}</span>}
+                      </p>
                       <p className="text-xs text-slate-500">
                         {ROLE_LABELS[p.role] ?? p.role}
                         {p.agencyName ? ` · ${p.agencyName}` : ''}
@@ -718,6 +837,17 @@ const PayrollSettings = ({ user }: Props) => {
                             value={row.lodgingAllowance}
                             onChange={(e) =>
                               setRow(p.id, { lodgingAllowance: Number(e.target.value) })
+                            }
+                          />
+                        </div>
+                        <div>
+                          <Label className="text-xs">Attendance allowance</Label>
+                          <Input
+                            type="number"
+                            min="0"
+                            value={row.attendanceAllowance}
+                            onChange={(e) =>
+                              setRow(p.id, { attendanceAllowance: Number(e.target.value) })
                             }
                           />
                         </div>
@@ -914,7 +1044,8 @@ const PayrollSettings = ({ user }: Props) => {
                           row.basicSalary +
                           row.specialAllowance +
                           row.foodAllowance +
-                          row.lodgingAllowance
+                          row.lodgingAllowance +
+                          row.attendanceAllowance
                         ).toLocaleString()}
                       </Badge>
                     )}
@@ -925,6 +1056,13 @@ const PayrollSettings = ({ user }: Props) => {
           </div>
         </CardContent>
       </Card>
+
+      <PayrollDeductions
+        currentUserId={user.id}
+        people={people
+          .filter((p) => rows.get(p.id)?.inPayroll)
+          .map((p) => ({ id: p.id, name: p.name, email: p.email, agencyName: p.agencyName }))}
+      />
     </div>
   );
 };

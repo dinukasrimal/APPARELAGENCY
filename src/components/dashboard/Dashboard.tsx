@@ -28,6 +28,7 @@ const ExpenseAuditReport = lazy(() => import('@/components/reports/ExpenseAuditR
 const Payroll = lazy(() => import('@/components/payroll/Payroll'));
 const PayrollSettings = lazy(() => import('@/components/payroll/PayrollSettings'));
 const MyPayslip = lazy(() => import('@/components/payroll/MyPayslip'));
+const ExpenseApprovals = lazy(() => import('@/components/payroll/ExpenseApprovals'));
 const VatSettings = lazy(() => import('@/components/admin/VatSettings'));
 const InvoiceBrandingSettings = lazy(() => import('@/components/admin/InvoiceBrandingSettings'));
 const AgencyPricingConfiguration = lazy(() => import('@/components/admin/AgencyPricingConfiguration'));
@@ -152,6 +153,12 @@ const Dashboard = memo(({ user, onLogout }: DashboardProps) => {
         return (
           <Suspense fallback={<ModuleLoader />}>
             <Payroll user={user} />
+          </Suspense>
+        );
+      case 'expense-approvals':
+        return (
+          <Suspense fallback={<ModuleLoader />}>
+            <ExpenseApprovals user={user} />
           </Suspense>
         );
       case 'payroll-settings':

@@ -12,8 +12,6 @@ import { Search, User as UserIcon, FileText, DollarSign, Plus, ArrowLeft, MapPin
 import { supabase } from '@/integrations/supabase/client';
 import { fetchAllSupabaseRows } from '@/utils/supabasePagination';
 import { useToast } from '@/hooks/use-toast';
-import { useShopPresence } from '@/hooks/useShopPresence';
-import ShopPresenceDialog from '@/components/visits/ShopPresenceDialog';
 import { CollectionForm } from './CollectionForm';
 import { CollectionDetails } from './CollectionDetails';
 import AgencySelector from '@/components/common/AgencySelector';
@@ -44,7 +42,6 @@ const Collections = ({ user }: CollectionsProps) => {
     user.role === 'superuser' ? null : user.agencyId
   );
   const { toast } = useToast();
-  const shopPresence = useShopPresence(user);
   const { agencies } = useAgencies();
 
   useEffect(() => {
@@ -365,14 +362,8 @@ const Collections = ({ user }: CollectionsProps) => {
 
   const handleCollectionFormSubmit = async (formData: any) => {
     if (submitLockRef.current) return;
-
-    // Asked before the collection is written, and before the submit lock, so
-    // backing out leaves the form usable.
-    const presence = await shopPresence.ask({
-      customerName: formData.customerName,
-      what: 'a collection',
-    });
-    if (!presence) return;
+    // No "are you at the shop?" photo for collections: head office keeps that
+    // to sales orders and deliveries.
 
     submitLockRef.current = true;
     setIsSubmitting(true);
@@ -476,23 +467,6 @@ const Collections = ({ user }: CollectionsProps) => {
             variant: "destructive",
           });
         }
-      }
-
-      const recordedPresence = await shopPresence.save(presence, {
-        documentType: 'collection',
-        agencyId: savedCollection.agency_id,
-        documentId: savedCollection.id,
-        customerId: savedCollection.customer_id,
-        customerName: savedCollection.customer_name,
-        latitude: savedCollection.latitude,
-        longitude: savedCollection.longitude,
-      });
-      if (!recordedPresence.saved) {
-        toast({
-          title: "Shop check not saved",
-          description: `The collection is saved, but the shop check was not: ${recordedPresence.error}`,
-          variant: "destructive",
-        });
       }
 
       // Transform the saved data to match Collection type
@@ -858,7 +832,6 @@ const Collections = ({ user }: CollectionsProps) => {
         </CardContent>
       </Card>
 
-      <ShopPresenceDialog {...shopPresence.dialogProps} />
     </div>
   );
 };

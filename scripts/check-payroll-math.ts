@@ -7,7 +7,14 @@
  * single piece of logic where a mistake means paying someone the wrong amount.
  * Every expected number below was worked out by hand first, then compared.
  */
-import { buildPayslips, tierFor, periodRange, type PayrollInputs } from '../src/services/payroll.service';
+import {
+  type PayrollDeduction,
+  buildPayslips,
+  commissionLadder,
+  tierFor,
+  periodRange,
+  type PayrollInputs,
+} from '../src/services/payroll.service';
 
 let failures = 0;
 const check = (label: string, actual: unknown, expected: unknown) => {
@@ -79,6 +86,13 @@ const input: PayrollInputs = {
     epfEmployeeRate: 8,
     epfEmployerRate: 12,
     etfEmployerRate: 3,
+    noPayCutsBasic: true,
+    noPayCutsSpecial: true,
+    noPayCutsFood: true,
+    noPayCutsLodging: true,
+    attendanceDeductionMode: 'forfeit',
+    attendanceDeductionPerDay: 0,
+    attendanceGraceDays: 0,
   },
   userSettings: [
     {
@@ -88,6 +102,7 @@ const input: PayrollInputs = {
       specialAllowance: 8000,
       foodAllowance: 4000,
       lodgingAllowance: 3000,
+      attendanceAllowance: 0,
       mandatoryActivityCount: 5,
       excusedDaysAllowed: null,
       epfApplicable: true,
@@ -101,6 +116,7 @@ const input: PayrollInputs = {
       specialAllowance: 0,
       foodAllowance: 0,
       lodgingAllowance: 0,
+      attendanceAllowance: 0,
       mandatoryActivityCount: 0,
       excusedDaysAllowed: null,
       epfApplicable: true,
@@ -288,6 +304,117 @@ const noEpf = buildPayslips({
 check('no EPF when not applicable', noEpf[0].epfEmployee, 0);
 check('no ETF when not applicable', noEpf[0].etfEmployer, 0);
 check('net equals gross with no deductions', noEpf[0].net, noEpf[0].gross);
+
+// --- attendance allowance and the deduction rules -----------------------
+// The base month is 3 days short of 26 (see the top of this file).
+const withAttendance = (cfg: Partial<PayrollInputs['settings']>) =>
+  buildPayslips({
+    ...input,
+    settings: { ...input.settings, ...cfg },
+    userSettings: [{ ...input.userSettings[0], attendanceAllowance: 5000 }],
+  })[0];
+
+const forfeit = withAttendance({ attendanceDeductionMode: 'forfeit' });
+check('forfeit: 3 no-pay days lose the whole allowance', forfeit.attendanceAllowanceCut, 5000);
+check('forfeit: nothing paid', forfeit.payableAttendanceAllowance, 0);
+check('forfeit: other no pay unchanged', forfeit.attendanceDeduction, 7500);
+
+const forgiven = withAttendance({ attendanceDeductionMode: 'forfeit', attendanceGraceDays: 3 });
+check('grace covering every short day keeps the allowance', forgiven.payableAttendanceAllowance, 5000);
+check('and it is part of gross', forgiven.gross, Math.round((s.gross + 5000) * 100) / 100);
+
+const proRata = withAttendance({ attendanceDeductionMode: 'pro_rata', attendanceGraceDays: 1 });
+check('pro-rata charges days after grace', proRata.attendanceChargedDays, 2);
+check('pro-rata: 5000 / 26 x 2', proRata.attendanceAllowanceCut, 384.62);
+
+const perDay = withAttendance({ attendanceDeductionMode: 'per_day', attendanceDeductionPerDay: 1000 });
+check('per day: 1000 x 3', perDay.attendanceAllowanceCut, 3000);
+const perDayBig = withAttendance({ attendanceDeductionMode: 'per_day', attendanceDeductionPerDay: 3000 });
+check('per day never cuts below zero', perDayBig.attendanceAllowanceCut, 5000);
+
+const fullAtt = buildPayslips({
+  ...input,
+  userSettings: [{ ...input.userSettings[0], attendanceAllowance: 5000 }],
+  activity: Array.from({ length: 26 }, (_, i) => day(i + 1, 10)),
+  overrides: [],
+})[0];
+check('a full month keeps the attendance allowance', fullAtt.payableAttendanceAllowance, 5000);
+
+const someOff = withAttendance({ noPayCutsFood: false, noPayCutsLodging: false });
+check('food switched off: paid in full', someOff.payableFoodAllowance, 4000);
+check('lodging switched off: paid in full', someOff.payableLodgingAllowance, 3000);
+check('per-day rate only over what is cut', someOff.perDayRate, 2230.77);
+check('no pay only from basic and special', someOff.attendanceDeduction, 6692.31);
+check('EPF unaffected by allowance rules', someOff.epfEmployee, s.epfEmployee);
+
+// --- regular and special deductions --------------------------------------
+const ded = (over: Partial<PayrollDeduction>): PayrollDeduction => ({
+  id: Math.random().toString(36).slice(2),
+  userId: 'u1',
+  name: 'Loan',
+  amount: 1000,
+  kind: 'recurring',
+  startYear: input.year,
+  startMonth: input.month,
+  endYear: null,
+  endMonth: null,
+  notes: null,
+  ...over,
+});
+const withDeds = (list: PayrollDeduction[]) => buildPayslips({ ...input, deductions: list })[0];
+
+const loan = ded({ name: 'Bike loan', amount: 2500, endYear: input.year + 1, endMonth: input.month });
+const welfare = ded({ name: 'Welfare', amount: 300 });
+const advance = ded({ name: 'Advance', amount: 5000, kind: 'one_off', endYear: input.year, endMonth: input.month });
+const lastMonthAdvance = ded({
+  name: 'Old advance', amount: 9999, kind: 'one_off',
+  startYear: input.month === 1 ? input.year - 1 : input.year,
+  startMonth: input.month === 1 ? 12 : input.month - 1,
+  endYear: input.month === 1 ? input.year - 1 : input.year,
+  endMonth: input.month === 1 ? 12 : input.month - 1,
+});
+const futureLoan = ded({ name: 'Future', amount: 7777, startYear: input.year + 1 });
+const ended = ded({
+  name: 'Ended', amount: 4444, startYear: input.year - 1, startMonth: 1, endYear: input.year - 1, endMonth: 6,
+});
+const someone = ded({ userId: 'u2', amount: 123 });
+
+const d1 = withDeds([loan, welfare, advance, lastMonthAdvance, futureLoan, ended, someone]);
+check('only this month\'s deductions apply', d1.deductionItems.length, 3);
+check('their total', d1.otherDeductions, 7800);
+check('deductions = EPF + others', d1.deductions, Math.round((s.epfEmployee + 7800) * 100) / 100);
+check('net reduced by them', d1.net, Math.round((s.net - 7800) * 100) / 100);
+check('gross untouched', d1.gross, s.gross);
+check('EPF untouched', d1.epfEmployee, s.epfEmployee);
+check('installment shown', d1.deductionItems.find((d) => d.name === 'Bike loan')?.installment ?? '', '1 of 13');
+check('open-ended has no count', d1.deductionItems.find((d) => d.name === 'Welfare')?.installment ?? 'none', 'none');
+
+const big = withDeds([ded({ amount: 1_000_000, kind: 'one_off', endYear: input.year, endMonth: input.month })]);
+check('net may go negative, not hidden', big.net < 0 ? 1 : 0, 1);
+
+// --- the commission ladder shown to the rep -------------------------------
+const bands = [
+  { id: 'a', userId: null, minPercent: 80, ratePercent: 1 },
+  { id: 'b', userId: null, minPercent: 90, ratePercent: 1.5 },
+  { id: 'c', userId: null, minPercent: 100, ratePercent: 2 },
+];
+// Target 100,000, sold 85,000: in the 80% band earning 850.
+const lad = commissionLadder(bands, 'u1', 100000, 85000)!;
+check('earning now at 1% of 85,000', lad.earningNow, 850);
+check('next band is 90%', lad.next?.minPercent ?? 0, 90);
+check('5,000 more to reach 90%', lad.next?.moreToSell ?? 0, 5000);
+check('at 90%: 90,000 x 1.5%', lad.next?.commissionAt ?? 0, 1350);
+check('extra on reaching 90%', lad.next?.extra ?? 0, 500);
+check('15,000 more to reach 100%', lad.steps[2].moreToSell, 15000);
+check('extra on reaching 100%: 2,000 - 850', lad.steps[2].extra, 1150);
+check('80% band marked current', lad.steps[0].current ? 1 : 0, 1);
+const below = commissionLadder(bands, 'u1', 100000, 50000)!;
+check('below every band earns nothing', below.earningNow, 0);
+check('first band is next', below.next?.minPercent ?? 0, 80);
+const topBand = commissionLadder(bands, 'u1', 100000, 120000)!;
+check('top band has no next', topBand.next === null ? 1 : 0, 1);
+check('every 10,000 more at 2% adds 200', topBand.perTenThousand, 200);
+check('no target, no ladder', commissionLadder(bands, 'u1', 0, 5000) === null ? 1 : 0, 1);
 
 console.log(failures === 0 ? '\nAll payroll checks passed.' : `\n${failures} CHECK(S) FAILED.`);
 process.exit(failures === 0 ? 0 : 1);

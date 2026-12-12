@@ -17,8 +17,9 @@ import {
  *
  *   1. Commission is the tier rate applied to *what was actually billed*, not
  *      to the target and not to the excess over it.
- *   2. A day that does not earn its keep costs basic *and* every allowance,
- *      pro-rata. One factor is therefore applied to the whole package.
+ *   2. A day that does not earn its keep costs the components head office has
+ *      switched on (basic, special, food, lodging; all on by default), pro-rata.
+ *      The attendance allowance follows its own rule, also set by head office.
  *   3. EPF and ETF are percentages of basic alone, and of the basic actually
  *      payable after that factor - which is what was earned.
  */
@@ -29,6 +30,21 @@ export interface PayrollSettings {
   epfEmployeeRate: number;
   epfEmployerRate: number;
   etfEmployerRate: number;
+  /** Which components a no-pay day cuts, pro-rata. Off means paid in full. */
+  noPayCutsBasic: boolean;
+  noPayCutsSpecial: boolean;
+  noPayCutsFood: boolean;
+  noPayCutsLodging: boolean;
+  /**
+   * How the attendance allowance is lost on a short month:
+   *   pro_rata - allowance / standard days, per short day
+   *   per_day  - a fixed amount per short day
+   *   forfeit  - all of it, once short days exceed the grace days
+   * In every mode the first `attendanceGraceDays` short days cost nothing.
+   */
+  attendanceDeductionMode: AttendanceDeductionMode;
+  attendanceDeductionPerDay: number;
+  attendanceGraceDays: number;
   /** The company account the bank slip debits, and the slip's fixed columns. */
   slipPayerBankCode: string | null;
   slipPayerBranchCode: string | null;
@@ -39,6 +55,8 @@ export interface PayrollSettings {
   slipCurrency: string;
 }
 
+export type AttendanceDeductionMode = 'pro_rata' | 'per_day' | 'forfeit';
+
 export interface PayrollUserSettings {
   userId: string;
   inPayroll: boolean;
@@ -46,6 +64,7 @@ export interface PayrollUserSettings {
   specialAllowance: number;
   foodAllowance: number;
   lodgingAllowance: number;
+  attendanceAllowance: number;
   mandatoryActivityCount: number;
   /** Null means fall back to the company figure. */
   excusedDaysAllowed: number | null;
@@ -145,6 +164,11 @@ export interface Payslip {
   payableSpecialAllowance: number;
   payableFoodAllowance: number;
   payableLodgingAllowance: number;
+  payableAttendanceAllowance: number;
+  /** Attendance allowance lost, under the company's attendance rule. */
+  attendanceAllowanceCut: number;
+  /** Short days the attendance rule actually charged, after the grace days. */
+  attendanceChargedDays: number;
   /**
    * No pay: the package withheld for days not covered. Equal to
    * perDayRate x shortfallDays, and the same thing as the gap between the full
@@ -177,6 +201,10 @@ export interface Payslip {
   etfEmployer: number;
 
   gross: number;
+  /** Regular and special deductions applied this month. */
+  deductionItems: { id: string; name: string; amount: number; kind: 'recurring' | 'one_off'; installment: string | null }[];
+  otherDeductions: number;
+  /** EPF employee plus the deductions above. */
   deductions: number;
   net: number;
   employerCost: number;
@@ -224,6 +252,125 @@ export function tierFor(
   return reached[0] ?? null;
 }
 
+export interface CommissionStep {
+  minPercent: number;
+  ratePercent: number;
+  /** Sales that reach this band: target x minPercent. */
+  salesAt: number;
+  /** How much more must be sold to get there; 0 once reached. */
+  moreToSell: number;
+  /** Commission earned on reaching exactly this band. */
+  commissionAt: number;
+  /** Extra commission over what is earned now, on reaching it; 0 once reached. */
+  extra: number;
+  reached: boolean;
+  /** The band currently earned. */
+  current: boolean;
+}
+
+export interface CommissionLadder {
+  steps: CommissionStep[];
+  /** The first band not yet reached, if any. */
+  next: CommissionStep | null;
+  /** Commission now, on what has been billed so far. */
+  earningNow: number;
+  /** In the top band: commission each extra 10,000 sold brings. */
+  perTenThousand: number;
+}
+
+/**
+ * The bands a person can still climb, and what each is worth to them.
+ *
+ * Commission is the band's rate on everything billed (rule 1 above), so
+ * reaching a band re-prices the whole month, not just the extra sales. Null
+ * when there is no target, since then no band can be measured.
+ */
+export function commissionLadder(
+  tiers: CommissionTier[],
+  userId: string,
+  target: number,
+  achievement: number,
+): CommissionLadder | null {
+  if (!(target > 0)) return null;
+
+  const own = tiers.filter((t) => t.userId === userId);
+  const scheme = (own.length > 0 ? own : tiers.filter((t) => t.userId === null))
+    .slice()
+    .sort((a, b) => a.minPercent - b.minPercent);
+  if (scheme.length === 0) return null;
+
+  const percent = (achievement / target) * 100;
+  const currentTier = tierFor(tiers, userId, percent);
+  const earningNow = currentTier ? round2(achievement * (currentTier.ratePercent / 100)) : 0;
+
+  const steps = scheme.map((t) => {
+    const salesAt = round2(target * (t.minPercent / 100));
+    const reached = percent >= t.minPercent;
+    const commissionAt = round2(salesAt * (t.ratePercent / 100));
+    return {
+      minPercent: t.minPercent,
+      ratePercent: t.ratePercent,
+      salesAt,
+      moreToSell: reached ? 0 : round2(salesAt - achievement),
+      commissionAt,
+      extra: reached ? 0 : round2(Math.max(0, commissionAt - earningNow)),
+      reached,
+      current: currentTier !== null && currentTier.minPercent === t.minPercent,
+    };
+  });
+
+  const top = scheme[scheme.length - 1];
+  const rateNow = currentTier?.ratePercent ?? 0;
+  return {
+    steps,
+    next: steps.find((st) => !st.reached) ?? null,
+    earningNow,
+    perTenThousand: round2(10000 * ((currentTier ? rateNow : top.ratePercent) / 100)),
+  };
+}
+
+/**
+ * A deduction from pay besides no pay and EPF.
+ * recurring: every month from start until end (or until stopped when no end).
+ * one_off:   that one month only.
+ */
+export interface PayrollDeduction {
+  id: string;
+  userId: string;
+  name: string;
+  amount: number;
+  kind: 'recurring' | 'one_off';
+  startYear: number;
+  startMonth: number;
+  endYear: number | null;
+  endMonth: number | null;
+  notes: string | null;
+}
+
+const monthIndex = (y: number, m: number) => y * 12 + m;
+
+/** Does this deduction apply to the given month? */
+export function deductionApplies(d: PayrollDeduction, year: number, month: number): boolean {
+  const at = monthIndex(year, month);
+  if (at < monthIndex(d.startYear, d.startMonth)) return false;
+  if (d.endYear !== null && d.endMonth !== null && at > monthIndex(d.endYear, d.endMonth)) return false;
+  return true;
+}
+
+/** For a recurring deduction with an end: which installment this month is, of how many. */
+export function installmentOf(
+  d: PayrollDeduction,
+  year: number,
+  month: number,
+): { number: number; of: number | null } {
+  const number = monthIndex(year, month) - monthIndex(d.startYear, d.startMonth) + 1;
+  const of =
+    d.endYear !== null && d.endMonth !== null
+      ? monthIndex(d.endYear, d.endMonth) - monthIndex(d.startYear, d.startMonth) + 1
+      : null;
+  return { number, of };
+}
+
 export interface PayrollInputs {
   settings: PayrollSettings;
   userSettings: PayrollUserSettings[];
@@ -235,6 +382,8 @@ export interface PayrollInputs {
   /** Targets as set in the targets module, keyed by person. */
   targets: Map<string, MonthlyTarget>;
   tiers: CommissionTier[];
+  /** Every deduction on record; buildPayslips picks the ones for this month. */
+  deductions?: PayrollDeduction[];
   year: number;
   month: number;
 }
@@ -349,21 +498,52 @@ export function buildPayslips(input: PayrollInputs): Payslip[] {
       // Never above 1: working extra days does not earn extra package.
       const factor = requiredDays > 0 ? Math.min(1, paidDays / requiredDays) : 0;
 
-      const fullPackage =
-        us.basicSalary + us.specialAllowance + us.foodAllowance + us.lodgingAllowance;
+      const cfg = input.settings;
 
-      // The standard month, not the calendar month: 26 days by default, set
-      // by head office. Working more days than that earns no more package,
-      // which is why the factor is capped at 1 above.
+      // The package a no-pay day can touch: only the components head office
+      // has switched on in Payroll Settings. The rest are paid in full.
+      const fullPackage =
+        (cfg.noPayCutsBasic ? us.basicSalary : 0) +
+        (cfg.noPayCutsSpecial ? us.specialAllowance : 0) +
+        (cfg.noPayCutsFood ? us.foodAllowance : 0) +
+        (cfg.noPayCutsLodging ? us.lodgingAllowance : 0);
+
+      // The standard month, not the calendar month, set by head office.
+      // Working more days than that earns no more package, which is why the
+      // factor is capped at 1 above.
       const perDayRate = requiredDays > 0 ? round2(fullPackage / requiredDays) : 0;
 
-      const payableBasic = round2(us.basicSalary * factor);
-      const payableSpecialAllowance = round2(us.specialAllowance * factor);
-      const payableFoodAllowance = round2(us.foodAllowance * factor);
-      const payableLodgingAllowance = round2(us.lodgingAllowance * factor);
-      const attendanceDeduction = round2(fullPackage - (
-        payableBasic + payableSpecialAllowance + payableFoodAllowance + payableLodgingAllowance
-      ));
+      const scaled = (amount: number, cuts: boolean) =>
+        cuts ? round2(amount * factor) : round2(amount);
+
+      const payableBasic = scaled(us.basicSalary, cfg.noPayCutsBasic);
+      const payableSpecialAllowance = scaled(us.specialAllowance, cfg.noPayCutsSpecial);
+      const payableFoodAllowance = scaled(us.foodAllowance, cfg.noPayCutsFood);
+      const payableLodgingAllowance = scaled(us.lodgingAllowance, cfg.noPayCutsLodging);
+      const attendanceDeduction = round2(
+        us.basicSalary + us.specialAllowance + us.foodAllowance + us.lodgingAllowance - (
+          payableBasic + payableSpecialAllowance + payableFoodAllowance + payableLodgingAllowance
+        ),
+      );
+
+      // Attendance allowance, under its own rule. Grace days come off first
+      // in every mode.
+      const attendanceChargedDays = Math.max(0, shortfallDays - cfg.attendanceGraceDays);
+      let attendanceAllowanceCut = 0;
+      if (us.attendanceAllowance > 0 && attendanceChargedDays > 0) {
+        if (cfg.attendanceDeductionMode === 'forfeit') {
+          attendanceAllowanceCut = us.attendanceAllowance;
+        } else if (cfg.attendanceDeductionMode === 'per_day') {
+          attendanceAllowanceCut = cfg.attendanceDeductionPerDay * attendanceChargedDays;
+        } else {
+          attendanceAllowanceCut = requiredDays > 0
+            ? (us.attendanceAllowance / requiredDays) * attendanceChargedDays
+            : us.attendanceAllowance;
+        }
+      }
+      // Never more than the allowance itself: it cannot eat into salary.
+      attendanceAllowanceCut = round2(Math.min(us.attendanceAllowance, attendanceAllowanceCut));
+      const payableAttendanceAllowance = round2(us.attendanceAllowance - attendanceAllowanceCut);
 
       const achieved = input.achievements.get(us.userId);
       const achievement = achieved?.value ?? 0;
@@ -405,9 +585,24 @@ export function buildPayslips(input: PayrollInputs): Payslip[] {
 
       const gross = round2(
         payableBasic + payableSpecialAllowance + payableFoodAllowance +
-        payableLodgingAllowance + commission,
+        payableLodgingAllowance + payableAttendanceAllowance + commission,
       );
-      const deductions = round2(epfEmployee);
+      const deductionItems = (input.deductions ?? [])
+        .filter((d) => d.userId === us.userId && deductionApplies(d, input.year, input.month))
+        .map((d) => {
+          const inst = d.kind === 'recurring' ? installmentOf(d, input.year, input.month) : null;
+          return {
+            id: d.id,
+            name: d.name,
+            amount: round2(d.amount),
+            kind: d.kind,
+            installment: inst && inst.of !== null ? `${inst.number} of ${inst.of}` : null,
+          };
+        });
+      const otherDeductions = round2(deductionItems.reduce((a, d) => a + d.amount, 0));
+      const deductions = round2(epfEmployee + otherDeductions);
+      // May go below zero when deductions outrun pay; the screens flag it and
+      // the bank slip leaves such a person out rather than sending a negative.
       const net = round2(gross - deductions);
 
       slips.push({
@@ -434,6 +629,9 @@ export function buildPayslips(input: PayrollInputs): Payslip[] {
         payableSpecialAllowance,
         payableFoodAllowance,
         payableLodgingAllowance,
+        payableAttendanceAllowance,
+        attendanceAllowanceCut,
+        attendanceChargedDays,
         perDayRate,
         attendanceDeduction,
 
@@ -457,6 +655,8 @@ export function buildPayslips(input: PayrollInputs): Payslip[] {
         etfEmployer,
 
         gross,
+        deductionItems,
+        otherDeductions,
         deductions,
         net,
         employerCost: round2(gross + epfEmployer + etfEmployer),
@@ -484,6 +684,17 @@ export async function loadPayrollSettings(): Promise<PayrollSettings> {
     epfEmployeeRate: num(data?.epf_employee_rate, 8),
     epfEmployerRate: num(data?.epf_employer_rate, 12),
     etfEmployerRate: num(data?.etf_employer_rate, 3),
+    noPayCutsBasic: data?.no_pay_cuts_basic ?? true,
+    noPayCutsSpecial: data?.no_pay_cuts_special ?? true,
+    noPayCutsFood: data?.no_pay_cuts_food ?? true,
+    noPayCutsLodging: data?.no_pay_cuts_lodging ?? true,
+    attendanceDeductionMode: (['pro_rata', 'per_day', 'forfeit'] as const).includes(
+      data?.attendance_deduction_mode as AttendanceDeductionMode,
+    )
+      ? (data?.attendance_deduction_mode as AttendanceDeductionMode)
+      : 'forfeit',
+    attendanceDeductionPerDay: num(data?.attendance_deduction_per_day, 0),
+    attendanceGraceDays: num(data?.attendance_grace_days, 0),
     slipPayerBankCode: str(data?.slip_payer_bank_code),
     slipPayerBranchCode: str(data?.slip_payer_branch_code),
     slipPayerAccountNumber: str(data?.slip_payer_account_number),
@@ -501,6 +712,7 @@ const mapUserSettings = (r: Record<string, unknown>): PayrollUserSettings => ({
   specialAllowance: num(r.special_allowance),
   foodAllowance: num(r.food_allowance),
   lodgingAllowance: num(r.lodging_allowance),
+  attendanceAllowance: num(r.attendance_allowance),
   mandatoryActivityCount: num(r.mandatory_activity_count),
   excusedDaysAllowed:
     r.excused_days_allowed === null || r.excused_days_allowed === undefined
@@ -634,15 +846,116 @@ export async function loadApprovals(year: number, month: number): Promise<Commis
   return ((data ?? []) as Record<string, unknown>[]).map(mapApproval);
 }
 
+const mapDeduction = (r: Record<string, unknown>): PayrollDeduction => ({
+  id: String(r.id),
+  userId: String(r.user_id),
+  name: String(r.name ?? ''),
+  amount: num(r.amount),
+  kind: r.kind === 'one_off' ? 'one_off' : 'recurring',
+  startYear: num(r.start_year),
+  startMonth: num(r.start_month),
+  endYear: r.end_year === null || r.end_year === undefined ? null : num(r.end_year),
+  endMonth: r.end_month === null || r.end_month === undefined ? null : num(r.end_month),
+  notes: str(r.notes),
+});
+
+/** Every deduction the caller may read: all of them for payroll, else their own. */
+export async function loadDeductions(userId?: string): Promise<PayrollDeduction[]> {
+  let q = supabase.from('payroll_deductions' as 'profiles').select('*');
+  if (userId) q = q.filter('user_id', 'eq', userId);
+  const { data, error } = await q;
+  if (error) throw error;
+  return ((data ?? []) as unknown as Record<string, unknown>[]).map(mapDeduction);
+}
+
+export interface DeductionDraft {
+  userId: string;
+  name: string;
+  amount: number;
+  kind: 'recurring' | 'one_off';
+  startYear: number;
+  startMonth: number;
+  /** Recurring only: how many months; null means until stopped. */
+  months: number | null;
+  notes: string | null;
+}
+
+const endOf = (startYear: number, startMonth: number, months: number) => {
+  const idx = monthIndex(startYear, startMonth) + months - 1;
+  const y = Math.floor((idx - 1) / 12);
+  return { year: y, month: idx - y * 12 };
+};
+
+export async function addDeduction(draft: DeductionDraft, byUser: string): Promise<void> {
+  const end =
+    draft.kind === 'one_off'
+      ? { year: draft.startYear, month: draft.startMonth }
+      : draft.months
+        ? endOf(draft.startYear, draft.startMonth, draft.months)
+        : null;
+  const { error } = await supabase.from('payroll_deductions' as 'profiles').insert([
+    {
+      user_id: draft.userId,
+      name: draft.name.trim(),
+      amount: draft.amount,
+      kind: draft.kind,
+      start_year: draft.startYear,
+      start_month: draft.startMonth,
+      end_year: end?.year ?? null,
+      end_month: end?.month ?? null,
+      notes: draft.notes?.trim() || null,
+      created_by: byUser,
+      updated_by: byUser,
+    } as never,
+  ]);
+  if (error) throw error;
+}
+
+/**
+ * Stop a recurring deduction after a given month. Months already paid keep it,
+ * so their payslips do not change.
+ */
+export async function stopDeduction(
+  d: PayrollDeduction,
+  lastYear: number,
+  lastMonth: number,
+  byUser: string,
+): Promise<void> {
+  // Stopping before it ever started removes it outright.
+  if (monthIndex(lastYear, lastMonth) < monthIndex(d.startYear, d.startMonth)) {
+    await deleteDeduction(d.id);
+    return;
+  }
+  const { error } = await supabase
+    .from('payroll_deductions' as 'profiles')
+    .update({
+      end_year: lastYear,
+      end_month: lastMonth,
+      updated_by: byUser,
+      updated_at: new Date().toISOString(),
+    } as never)
+    .filter('id', 'eq', d.id);
+  if (error) throw error;
+}
+
+export async function deleteDeduction(id: string): Promise<void> {
+  const { error } = await supabase
+    .from('payroll_deductions' as 'profiles')
+    .delete()
+    .filter('id', 'eq', id);
+  if (error) throw error;
+}
+
 export async function loadPayrollPeriod(year: number, month: number): Promise<PayrollInputs> {
   const { from, to } = periodRange(year, month);
 
-  const [settings, userSettings, tiers, approvals, targets] = await Promise.all([
+  const [settings, userSettings, tiers, approvals, targets, deductions] = await Promise.all([
     loadPayrollSettings(),
     loadUserSettings(),
     loadTiers(),
     loadApprovals(year, month),
     loadMonthlyTargets(year, month),
+    loadDeductions(),
   ]);
 
   const [activityRes, achievementRes, overridesRes, peopleRes] = await Promise.all([
@@ -683,6 +996,7 @@ export async function loadPayrollPeriod(year: number, month: number): Promise<Pa
     settings,
     userSettings,
     people,
+    deductions,
     activity: ((activityRes.data ?? []) as Record<string, unknown>[]).map((r) => ({
       userId: String(r.user_id),
       day: String(r.day),

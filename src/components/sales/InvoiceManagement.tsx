@@ -15,6 +15,8 @@ import InvoiceDetails from './InvoiceDetails';
 import PrintableInvoice from './PrintableInvoice';
 import { useToast } from '@/hooks/use-toast';
 import { supabase } from '@/integrations/supabase/client';
+import { useShopPresence } from '@/hooks/useShopPresence';
+import ShopPresenceDialog, { ShopPresenceAnswer } from '@/components/visits/ShopPresenceDialog';
 
 interface InvoiceManagementProps {
   user: User;
@@ -54,6 +56,8 @@ const InvoiceManagement = ({
   const [cancellingInvoice, setCancellingInvoice] = useState<Invoice | null>(null);
   const [markingForDelivery, setMarkingForDelivery] = useState<string | null>(null);
   const [showSignatureModal, setShowSignatureModal] = useState(false);
+  const shopPresence = useShopPresence(user);
+  const presenceRef = useRef<ShopPresenceAnswer | null>(null);
   const [currentInvoiceId, setCurrentInvoiceId] = useState<string | null>(null);
   const [signature, setSignature] = useState<string | null>(null);
   const [receivedByName, setReceivedByName] = useState('');
@@ -101,6 +105,16 @@ const InvoiceManagement = ({
   };
 
   const handleMarkForDelivery = async (invoiceId: string) => {
+    // "Are you at the shop?" is asked first, before the signature screen, so
+    // the two never sit on top of each other.
+    const invoice = invoices.find(i => i.id === invoiceId);
+    const presence = await shopPresence.ask({
+      customerName: invoice?.customerName,
+      what: 'a delivery',
+    });
+    if (!presence) return;
+    presenceRef.current = presence;
+
     // Show signature capture modal
     setCurrentInvoiceId(invoiceId);
     setShowSignatureModal(true);
@@ -110,6 +124,7 @@ const InvoiceManagement = ({
   };
 
   const handleSubmitSignature = async () => {
+    const invoice = invoices.find(i => i.id === currentInvoiceId);
     if (!currentInvoiceId || !signature || !receivedByName.trim()) {
       toast({
         title: 'Missing Information',
@@ -124,6 +139,8 @@ const InvoiceManagement = ({
       // Capture GPS coordinates
       const coordinates = await captureGPS();
       
+      let deliveryId: string | null = null;
+
       // Check if delivery already exists
       const { data: existingDelivery } = await supabase
         .from('deliveries')
@@ -149,14 +166,16 @@ const InvoiceManagement = ({
           .eq('id', existingDelivery.id);
 
         if (error) throw error;
+        deliveryId = existingDelivery.id;
       } else {
         // Create new delivery record with delivered status
-        const { error } = await supabase
+        const { data: inserted, error } = await supabase
           .from('deliveries')
           .insert({
             invoice_id: currentInvoiceId,
             delivery_agent_id: user.id,
-            agency_id: user.agencyId,
+            // The invoice's agency: a manager's own profile may have none.
+            agency_id: invoice?.agencyId || user.agencyId,
             status: 'delivered',
             delivery_latitude: coordinates.latitude,
             delivery_longitude: coordinates.longitude,
@@ -165,9 +184,32 @@ const InvoiceManagement = ({
             received_by_name: receivedByName.trim(),
             delivered_at: new Date().toISOString(),
             created_by: user.id
-          });
+          })
+          .select('id')
+          .single();
 
         if (error) throw error;
+        deliveryId = inserted?.id ?? null;
+      }
+
+      if (presenceRef.current) {
+        const recorded = await shopPresence.save(presenceRef.current, {
+          documentType: 'delivery',
+          agencyId: invoice?.agencyId || user.agencyId,
+          documentId: deliveryId,
+          customerId: invoice?.customerId,
+          customerName: invoice?.customerName,
+          latitude: coordinates.latitude,
+          longitude: coordinates.longitude,
+        });
+        presenceRef.current = null;
+        if (!recorded.saved) {
+          toast({
+            title: 'Shop check not saved',
+            description: `The delivery is saved, but the shop check was not: ${recorded.error}`,
+            variant: 'destructive',
+          });
+        }
       }
 
       toast({
@@ -468,6 +510,8 @@ const InvoiceManagement = ({
       )}
 
       {/* Signature Capture Modal */}
+      <ShopPresenceDialog {...shopPresence.dialogProps} />
+
       <Dialog open={showSignatureModal} onOpenChange={setShowSignatureModal}>
         <DialogContent className="max-w-2xl">
           <DialogHeader>

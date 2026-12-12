@@ -13,8 +13,6 @@ import { Plus, MapPin, Search, Calendar, ArrowLeft, Users } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { fetchAllSupabaseRows } from '@/utils/supabasePagination';
 import { useToast } from '@/hooks/use-toast';
-import { useShopPresence } from '@/hooks/useShopPresence';
-import ShopPresenceDialog from '@/components/visits/ShopPresenceDialog';
 import { isWithinSriLanka } from '@/utils/geoBounds';
 import CustomerSearch from '@/components/customers/CustomerSearch';
 import AgencySelector from '@/components/common/AgencySelector';
@@ -45,7 +43,6 @@ const NonProductiveVisits = ({ user }: NonProductiveVisitsProps) => {
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
   
   const { toast } = useToast();
-  const shopPresence = useShopPresence(user);
 
   const [formData, setFormData] = useState({
     reason: '',
@@ -193,12 +190,8 @@ const NonProductiveVisits = ({ user }: NonProductiveVisitsProps) => {
       return;
     }
 
-    // Asked before the visit is written, so it cannot be answered afterwards.
-    const presence = await shopPresence.ask({
-      customerName: selectedCustomer?.name,
-      what: 'a non-productive visit',
-    });
-    if (!presence) return;
+    // No "are you at the shop?" photo for visits: head office keeps that to
+    // sales orders and deliveries.
 
     try {
       setIsSubmitting(true);
@@ -226,22 +219,9 @@ const NonProductiveVisits = ({ user }: NonProductiveVisitsProps) => {
 
       if (error) throw error;
 
-      const recorded = await shopPresence.save(presence, {
-        documentType: 'non_productive_visit',
-        agencyId: selectedAgencyId || user.agencyId,
-        documentId: data?.id,
-        customerId: selectedCustomer?.id,
-        customerName: customerInfo,
-        latitude: gpsCoordinates.latitude,
-        longitude: gpsCoordinates.longitude,
-      });
-
       toast({
         title: "Success",
-        description: recorded.saved
-          ? "Non-productive visit recorded successfully"
-          : `Visit recorded, but the shop check was not saved: ${recorded.error}`,
-        variant: recorded.saved ? undefined : 'destructive',
+        description: "Non-productive visit recorded successfully",
       });
 
       // Reset form
@@ -533,7 +513,6 @@ const NonProductiveVisits = ({ user }: NonProductiveVisitsProps) => {
         </div>
       </div>
 
-      <ShopPresenceDialog {...shopPresence.dialogProps} />
     </div>
   );
 };

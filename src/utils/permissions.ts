@@ -21,6 +21,7 @@ export const PERMISSION_REGISTRY: Array<{ key: string; label: string; descriptio
   { key: 'reports.expense_audit', label: 'Review expense claims', description: "See every rep's food and fuel claims against the work they logged" },
   { key: 'achievement.approve', label: 'Approve achievement for commission', description: 'Sign off a month\'s sales figure so its commission can reach payroll' },
   { key: 'invoices.void', label: 'Void an invoice', description: 'Strike out a duplicate or wrong invoice at any time, not just on the day' },
+  { key: 'expenses.approve', label: 'Approve fuel and food claims', description: 'Approve or reject expense claims so they are reimbursed' },
   { key: 'payroll.view', label: 'View payroll', description: 'See payslips and attendance for everyone on the payroll' },
   { key: 'payroll.manage', label: 'Manage payroll', description: 'Set salaries, allowances, attendance criteria and commission bands' },
   { key: 'payroll.override_day', label: 'Count a short day as worked', description: 'Grant a paid working day where the activity count was not met' },

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Reimbursement, loadClaims, summariseReimbursements } from '@/services/expense-claims.service';
 import { User } from '@/types/auth';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -25,6 +26,7 @@ import {
   Landmark,
   Download,
 } from 'lucide-react';
+import { supabase } from '@/integrations/supabase/client';
 import { useToast } from '@/hooks/use-toast';
 import { useAccess } from '@/hooks/useAccess';
 import {
@@ -86,6 +88,8 @@ const Payroll = ({ user }: Props) => {
   const [grantFor, setGrantFor] = useState<{ slip: Payslip; day: AttendanceDay } | null>(null);
   const [grantReason, setGrantReason] = useState('');
   const [granting, setGranting] = useState(false);
+  const [reimbursements, setReimbursements] = useState<Reimbursement[]>([]);
+  const [claimNames, setClaimNames] = useState<Map<string, string>>(new Map());
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -96,6 +100,25 @@ const Payroll = ({ user }: Props) => {
       // A slip belongs to the month it was built for, so drop any previous one.
       setSlip(null);
       setSlipHistory(await loadBankSlipHistory(year, month));
+      // Reimbursement is shown apart from pay; a failure here must not hide payroll.
+      try {
+        const [claims, names] = await Promise.all([
+          loadClaims({ year, month }),
+          supabase.from('profiles').select('id, name'),
+        ]);
+        setReimbursements(Array.from(summariseReimbursements(claims).values()));
+        setClaimNames(
+          new Map(
+            ((names.data ?? []) as { id: string; name: string | null }[]).map((r) => [
+              r.id,
+              r.name ?? '(unnamed)',
+            ]),
+          ),
+        );
+      } catch (claimError) {
+        console.warn('Could not load reimbursements:', claimError);
+        setReimbursements([]);
+      }
       setLoaded(true);
     } catch (error) {
       console.error('Error loading payroll:', error);
@@ -177,7 +200,7 @@ const Payroll = ({ user }: Props) => {
       epfEmployer: sum((s) => s.epfEmployer),
       etfEmployer: sum((s) => s.etfEmployer),
       employerCost: sum((s) => s.employerCost),
-      deduction: sum((s) => s.attendanceDeduction),
+      deduction: sum((s) => s.attendanceDeduction + s.attendanceAllowanceCut),
       unpaidDays: sum((s) => s.unpaidShortDays),
       awaiting: slips.filter((s) => s.commissionStatus === 'pending' || s.commissionStatus === 'none')
         .filter((s) => s.indicativeCommission > 0).length,
@@ -343,6 +366,67 @@ const Payroll = ({ user }: Props) => {
               </CardContent>
             </Card>
           </div>
+
+          <Card className="border-blue-200">
+            <CardHeader>
+              <CardTitle className="text-lg">Reimbursements — fuel and food</CardTitle>
+              <CardDescription>
+                Approved fuel and food claims for this month, owed back to each person. This is not
+                pay: it is kept off the payslip, out of gross, and out of EPF and ETF. Only claims
+                approved in Expense Approvals are counted.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="overflow-x-auto">
+              {reimbursements.length === 0 ? (
+                <p className="text-sm text-slate-500">No fuel or food claims this month.</p>
+              ) : (
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b text-left text-xs uppercase text-slate-500">
+                      <th className="py-1">Person</th>
+                      <th className="py-1 text-right">Fuel</th>
+                      <th className="py-1 text-right">Food</th>
+                      <th className="py-1 text-right">Other</th>
+                      <th className="py-1 text-right">To reimburse</th>
+                      <th className="py-1 text-right">Not yet approved</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {[...reimbursements]
+                      .sort((a, b) =>
+                        (claimNames.get(a.userId) ?? '').localeCompare(claimNames.get(b.userId) ?? ''),
+                      )
+                      .map((r) => (
+                        <tr key={r.userId} className="border-b">
+                          <td className="py-1">{claimNames.get(r.userId) ?? '(unknown)'}</td>
+                          <td className="py-1 text-right">{money(r.fuel)}</td>
+                          <td className="py-1 text-right">{money(r.food)}</td>
+                          <td className="py-1 text-right">{money(r.other)}</td>
+                          <td className="py-1 text-right font-semibold text-blue-700">{money(r.total)}</td>
+                          <td className="py-1 text-right text-amber-700">
+                            {r.pendingCount > 0
+                              ? `${money(r.pendingAmount)} · ${r.pendingCount} waiting`
+                              : '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    <tr className="font-semibold">
+                      <td className="py-1">Total</td>
+                      <td className="py-1 text-right">{money(reimbursements.reduce((a, r) => a + r.fuel, 0))}</td>
+                      <td className="py-1 text-right">{money(reimbursements.reduce((a, r) => a + r.food, 0))}</td>
+                      <td className="py-1 text-right">{money(reimbursements.reduce((a, r) => a + r.other, 0))}</td>
+                      <td className="py-1 text-right text-blue-700">
+                        {money(reimbursements.reduce((a, r) => a + r.total, 0))}
+                      </td>
+                      <td className="py-1 text-right text-amber-700">
+                        {money(reimbursements.reduce((a, r) => a + r.pendingAmount, 0))}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              )}
+            </CardContent>
+          </Card>
 
           {canManage && (
             <Card className="border-slate-300">
@@ -528,7 +612,10 @@ const Payroll = ({ user }: Props) => {
                         )}
                         <div className="text-right">
                           <p className="text-xs uppercase text-slate-500">Net</p>
-                          <p className="text-lg font-bold text-slate-800">{money(s.net)}</p>
+                          <p className={`text-lg font-bold ${s.net < 0 ? 'text-red-700' : 'text-slate-800'}`}>{money(s.net)}</p>
+                          {s.net < 0 && (
+                            <p className="text-xs text-red-700">deductions exceed pay · left off bank slip</p>
+                          )}
                         </div>
                       </div>
                     </button>
@@ -574,6 +661,15 @@ const Payroll = ({ user }: Props) => {
                                     of {money0(s.settings.lodgingAllowance)}
                                   </td>
                                 </tr>
+                                <tr className="border-b">
+                                  <td className="py-1">Attendance</td>
+                                  <td className="py-1 text-right">{money(s.payableAttendanceAllowance)}</td>
+                                  <td className={`py-1 pl-2 text-right text-xs ${s.attendanceAllowanceCut > 0 ? 'text-red-600' : 'text-slate-400'}`}>
+                                    {s.attendanceAllowanceCut > 0
+                                      ? `-${money(s.attendanceAllowanceCut)} for ${s.attendanceChargedDays} no-pay ${s.attendanceChargedDays === 1 ? 'day' : 'days'} · of ${money0(s.settings.attendanceAllowance)}`
+                                      : `of ${money0(s.settings.attendanceAllowance)}`}
+                                  </td>
+                                </tr>
                                 <tr className={`border-b ${s.attendanceDeduction > 0 ? 'text-red-700' : 'text-slate-400'}`}>
                                   <td className="py-1">
                                     No pay
@@ -616,6 +712,15 @@ const Payroll = ({ user }: Props) => {
                                     on basic
                                   </td>
                                 </tr>
+                                {s.deductionItems.map((d) => (
+                                  <tr key={d.id} className="border-b text-red-700">
+                                    <td className="py-1">{d.name}</td>
+                                    <td className="py-1 text-right">-{money(d.amount)}</td>
+                                    <td className="py-1 pl-2 text-right text-xs text-slate-400">
+                                      {d.kind === 'one_off' ? 'special, this month' : d.installment ? `regular, ${d.installment}` : 'regular'}
+                                    </td>
+                                  </tr>
+                                ))}
                                 <tr className="border-b-2 border-slate-400 text-base font-bold">
                                   <td className="py-2">Net pay</td>
                                   <td className="py-2 text-right">{money(s.net)}</td>

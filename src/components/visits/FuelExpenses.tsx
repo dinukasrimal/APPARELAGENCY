@@ -20,6 +20,8 @@ interface FuelExpensesProps {
 
 interface FuelRechargeRow {
   id: string;
+  approval_status?: 'pending' | 'approved' | 'rejected' | null;
+  decision_note?: string | null;
   agency_id: string;
   user_id: string;
   odometer_km: number;
@@ -35,6 +37,8 @@ interface FuelRechargeRow {
 
 interface AgencyExpenseRow {
   id: string;
+  approval_status?: 'pending' | 'approved' | 'rejected' | null;
+  decision_note?: string | null;
   agency_id: string;
   user_id: string;
   category: string;
@@ -44,6 +48,16 @@ interface AgencyExpenseRow {
   occurred_at: string;
   notes?: string | null;
 }
+
+/** Where a claim stands: only approved claims are reimbursed. */
+const ClaimStatusLine = ({ status, note }: { status?: string | null; note?: string | null }) =>
+  status === 'approved' ? (
+    <p className="text-xs font-medium text-emerald-700">Approved · will be reimbursed</p>
+  ) : status === 'rejected' ? (
+    <p className="text-xs font-medium text-red-700">Rejected{note ? ` — ${note}` : ''}</p>
+  ) : (
+    <p className="text-xs font-medium text-amber-700">Waiting for approval</p>
+  );
 
 interface ClaimantOption {
   id: string;
@@ -252,11 +266,12 @@ const FuelExpenses = ({ user }: FuelExpensesProps) => {
       return;
     }
 
-    const amountValue = fuelAmount === '' ? null : Number(fuelAmount);
-    if (amountValue !== null && (Number.isNaN(amountValue) || amountValue < 0)) {
+    // The amount is what gets reimbursed, so a fill without one is refused.
+    const amountValue = Number(fuelAmount);
+    if (fuelAmount.trim() === '' || Number.isNaN(amountValue) || amountValue <= 0) {
       toast({
-        title: 'Check the amount',
-        description: 'The amount paid cannot be negative.',
+        title: 'Amount required',
+        description: 'Enter the amount paid. It is what will be reimbursed once approved.',
         variant: 'destructive',
       });
       return;
@@ -562,7 +577,7 @@ const FuelExpenses = ({ user }: FuelExpensesProps) => {
                 />
               </div>
               <div>
-                <Label>Amount paid (LKR)</Label>
+                <Label>Amount paid (LKR) *</Label>
                 <Input
                   type="number"
                   min="0"
@@ -692,6 +707,7 @@ const FuelExpenses = ({ user }: FuelExpensesProps) => {
                       <p className="text-xs text-slate-500">
                         {new Date(log.occurred_at).toLocaleString()}
                       </p>
+                      <ClaimStatusLine status={log.approval_status} note={log.decision_note} />
                     </div>
                     <div className="flex gap-2">
                       {log.odometer_photo_url && (
@@ -751,6 +767,7 @@ const FuelExpenses = ({ user }: FuelExpensesProps) => {
                       <p className="text-xs text-slate-500">
                         LKR {Number(log.amount).toLocaleString()} · {new Date(log.occurred_at).toLocaleString()}
                       </p>
+                      <ClaimStatusLine status={log.approval_status} note={log.decision_note} />
                     </div>
                     <Button
                       variant="outline"
