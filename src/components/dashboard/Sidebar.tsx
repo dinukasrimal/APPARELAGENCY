@@ -81,7 +81,7 @@ const Sidebar = ({ user, activeModule, onModuleChange, isOpen, onToggle }: Sideb
     { id: 'company-returns', label: 'Company Returns', icon: RotateCcw, roles: ['agency', 'superuser', 'agent', 'area_manager'] },
     { id: 'purchase', label: 'Purchase', icon: Truck, roles: ['agency', 'superuser', 'agent', 'area_manager'] },
     { id: 'inventory', label: 'Inventory', icon: Warehouse, roles: ['agency', 'superuser', 'agent', 'area_manager'] },
-    { id: 'targets', label: 'Targets', icon: Target, roles: ['agency', 'superuser', 'area_manager'] },
+    { id: 'targets', label: 'Targets', icon: Target, roles: ['agency', 'agent', 'superuser', 'area_manager', 'sales_manager'] },
     { id: 'target-setup', label: 'Set Targets', icon: Target, roles: ['agency', 'superuser', 'area_manager'] },
     { id: 'expense-audit', label: 'Expense vs Activity', icon: ShieldAlert, roles: ['agency', 'superuser', 'area_manager'] },
     { id: 'my-payslip', label: 'My Payslip', icon: Wallet, roles: ['agency', 'agent', 'superuser', 'area_manager', 'sales_manager'] },

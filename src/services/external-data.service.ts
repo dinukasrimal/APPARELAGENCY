@@ -36,6 +36,7 @@ export interface ExternalInvoice {
 }
 
 export interface ExternalDataFilters {
+  agencyId?: string | null; // This app's agency id; preferred over a name
   agencyName?: string;  // Deprecated: use userName instead
   userName?: string;
   year?: number;
@@ -215,66 +216,67 @@ export class ExternalDataService {
   }
 
   /**
-   * Fetch sales targets from external project
+   * Sales targets, read from THIS app's targets (Set Targets screen).
+   *
+   * Targets used to live in a separate external project and were matched to an
+   * agency by name. They were imported into agency_sales_targets, and new ones
+   * are only ever set here, so reading the external table showed nothing for
+   * agencies whose names differ and never showed a newly set target. The rows
+   * are returned in the old shape so every screen that reads them keeps working.
    */
   public async getSalesTargets(filters: ExternalDataFilters = {}): Promise<{
     data: ExternalSalesTarget[];
     error: string | null;
   }> {
     try {
-      if (!this.isAvailable()) {
+      let agencyId = filters.agencyId || null;
+      const searchName = (filters.userName || filters.agencyName || '').trim();
+
+      if (!agencyId && searchName) {
+        // Compare trimmed and case-insensitively: some agency names carry
+        // stray spaces (e.g. "OSHADA ").
+        const { data: agencyRows } = await supabase.from('agencies').select('id, name');
+        const wanted = searchName.toLowerCase();
+        const agency = (agencyRows || []).find((a) => (a.name || '').trim().toLowerCase() === wanted);
+        if (!agency) return { data: [], error: null };
+        agencyId = agency.id;
+      }
+
+      const rows = await fetchAllSupabaseRows<Record<string, unknown>>(() => {
+        // Cast: the generated database types predate per-person targets.
+        let q = supabase
+          .from('agency_sales_targets' as 'profiles')
+          .select('id, agency_id, user_id, year, months, base_year, created_at, agencies(name), agency_sales_target_lines(product_category, quantity, value)' as '*')
+          .order('id');
+        if (agencyId) q = q.filter('agency_id', 'eq', agencyId);
+        if (filters.year) q = q.filter('year', 'eq', filters.year);
+        return q as never;
+      });
+
+      const data: ExternalSalesTarget[] = rows.map((row) => {
+        const lines = (row.agency_sales_target_lines as Array<{ product_category: string; quantity: number | null; value: number | null }> | null) || [];
+        const total = lines.reduce((sum, l) => sum + Number(l.value || 0), 0);
+        const months = ((row.months as number[] | null) || []).map((m) => String(m).padStart(2, '0'));
         return {
-          data: [],
-          error: 'External data service not configured'
+          id: row.id as string,
+          agency_id: row.agency_id as string,
+          user_id: (row.user_id as string | null) ?? null,
+          customer_name: ((row.agencies as { name?: string } | null)?.name) || '',
+          target_year: Number(row.year),
+          target_months: months as unknown as string,
+          base_year: (row.base_year as number | null) ?? null,
+          target_data: lines.map((l) => ({
+            product_category: l.product_category,
+            quantity: Number(l.quantity || 0),
+            value: Number(l.value || 0),
+          })),
+          initial_total_value: total,
+          adjusted_total_value: total,
+          created_at: row.created_at as string,
         };
-      }
+      });
 
-      console.log('🎯 Fetching external sales targets with filters:', filters);
-
-      let query = externalSupabase
-        .from('sales_targets')
-        .select('*');
-
-      // Apply filters with fuzzy matching for user names
-      const searchName = filters.userName || filters.agencyName; // Support both for backward compatibility
-      if (searchName) {
-        console.log(`🔍 Looking for external match for user: "${searchName}"`);
-        const matchingCustomerName = await this.findMatchingExternalCustomerName(searchName);
-        if (matchingCustomerName) {
-          console.log(`✅ Found external match: "${searchName}" -> "${matchingCustomerName}"`);
-          query = query.eq('customer_name', matchingCustomerName);
-        } else {
-          // No match found, return empty results
-          console.log(`❌ No external customer match found for: "${searchName}"`);
-          return {
-            data: [],
-            error: null
-          };
-        }
-      } else {
-        console.log('⚠️ No user name provided in filters, fetching all targets');
-      }
-
-      if (filters.year) {
-        query = query.eq('target_year', filters.year);
-      }
-
-      const { data, error } = await query;
-
-      if (error) {
-        console.error('Error fetching external sales targets:', error);
-        return {
-          data: [],
-          error: error.message
-        };
-      }
-
-      console.log(`Fetched ${data?.length || 0} external sales targets`);
-
-      return {
-        data: data || [],
-        error: null
-      };
+      return { data, error: null };
     } catch (error) {
       console.error('Exception in getSalesTargets:', error);
       return {
@@ -282,6 +284,31 @@ export class ExternalDataService {
         error: error instanceof Error ? error.message : 'Unknown error'
       };
     }
+  }
+
+  /**
+   * What an agency billed in this app across a target's months.
+   * Same source and filters as getInternalSalesData.
+   */
+  public async calculateAppAchievement(
+    agencyId: string,
+    targetMonths: string | string[],
+    year: number
+  ): Promise<number> {
+    const months = this.parseTargetMonths(targetMonths);
+    const first = months.length ? Math.min(...months) : 1;
+    const last = months.length ? Math.max(...months) : 12;
+    const startDate = monthStartDate(year, first);
+    const endDate = monthEndDate(year, last);
+    const rows = await fetchAllSupabaseRows<{ total: number | null }>(() =>
+      supabase
+        .from('invoices')
+        .select('total')
+        .eq('agency_id', agencyId)
+        .gte('created_at', new Date(`${startDate}T00:00:00`).toISOString())
+        .lte('created_at', new Date(`${endDate}T23:59:59.999`).toISOString())
+    );
+    return rows.reduce((sum, r) => sum + Number(r.total || 0), 0);
   }
 
   /**
@@ -1085,7 +1112,7 @@ export class ExternalDataService {
 
       // Fetch external targets
       const { data: externalTargets, error: externalError } = await this.getSalesTargets(
-        aggregateAllAgencies ? { year } : { userName, year }
+        aggregateAllAgencies ? { year } : { userName, agencyId, year }
       );
 
       if (externalError) {

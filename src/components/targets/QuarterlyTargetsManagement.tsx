@@ -157,7 +157,7 @@ const QuarterlyTargetsManagement = ({ user }: QuarterlyTargetsManagementProps) =
       const month = parseInt(comparisonMonth);
       const startDate = monthStartDate(year, month);
       const endDate = monthEndDate(year, month);
-      const agencyId = user.role === 'superuser' ? selectedAgencyId : user.agencyId;
+      const agencyId = user.role === 'superuser' ? selectedAgencyId : (selectedAgencyId || user.agencyId);
       const { data } = await ExternalDataService.getInstance().getInternalAchievementInvoices(
         user, startDate, endDate, agencyId
       );
@@ -220,7 +220,7 @@ const QuarterlyTargetsManagement = ({ user }: QuarterlyTargetsManagementProps) =
   const fetchCompCategoryBreakdown = async () => {
     // Superuser with no agency selected = aggregate across ALL agencies.
     const aggregateAll = user.role === 'superuser' && !selectedAgencyId;
-    const agencyId = user.role === 'superuser' ? selectedAgencyId : user.agencyId;
+    const agencyId = user.role === 'superuser' ? selectedAgencyId : (selectedAgencyId || user.agencyId);
     if (!aggregateAll && !agencyId) return;
     setCompCategoryLoading(true);
     try {
@@ -235,7 +235,7 @@ const QuarterlyTargetsManagement = ({ user }: QuarterlyTargetsManagementProps) =
       //    Fetch straight from the service so it matches the summary figures
       //    (the externalTargets hook is name-filtered and empty for All agencies).
       const { data: targetsData } = await externalSvc.getSalesTargets(
-        aggregateAll ? { year } : { userName: currentUserName || user.name || '', year }
+        aggregateAll ? { year } : { userName: currentUserName || user.name || '', agencyId, year }
       );
 
       const norm = (s: string) => (s || '').toLowerCase().trim();
@@ -337,6 +337,10 @@ const QuarterlyTargetsManagement = ({ user }: QuarterlyTargetsManagementProps) =
           const selectedAgency = agencies.find(a => a.id === selectedAgencyId);
           agencyName = selectedAgency?.name || null;
           console.log('🏢 Superuser selected agency:', agencyName);
+        } else if (user.role !== 'superuser' && agencies.some(a => a.id === (selectedAgencyId || user.agencyId))) {
+          // Use the agency's real name from the agencies list. The copy on the
+          // profile can be stale or mistyped, which used to hide the targets.
+          agencyName = agencies.find(a => a.id === (selectedAgencyId || user.agencyId))?.name || null;
         } else if (user.role !== 'superuser') {
           // Targets are filed against the agency, not the person, so search by
           // agency_name — matching what the superuser view uses. Falls back to
@@ -523,7 +527,7 @@ const QuarterlyTargetsManagement = ({ user }: QuarterlyTargetsManagementProps) =
         currentUserName || user.name || '',
         currentYear,
         currentMonth,
-        user.role === 'superuser' ? selectedAgencyId : user.agencyId
+        user.role === 'superuser' ? selectedAgencyId : (selectedAgencyId || user.agencyId)
       );
       
       setComparisonData(comparison);

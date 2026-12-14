@@ -14,11 +14,7 @@ export const useExternalSalesTargets = (userName?: string) => {
 
   const fetchTargets = useCallback(async (filters: ExternalDataFilters = {}) => {
     console.log('🔄 useExternalSalesTargets fetchTargets called with userName:', userName);
-    
-    if (!externalDataService.isAvailable()) {
-      console.log('External data service not available for sales targets');
-      return;
-    }
+    // Targets are read from this app, so no external connection is needed.
 
     if (!userName) {
       console.log('No userName provided, skipping targets fetch');
@@ -329,11 +325,16 @@ export const useExternalTargetsWithAchievements = (userName?: string) => {
 
       const targetsWithAchievements = await Promise.all(
         targets.map(async (target) => {
-          const achievement = await calculateAchievement(
-            target.customer_name,
-            target.target_months,
-            target.target_year
-          );
+          // Achievement from this app's own invoices for the target's agency.
+          const achievement = target.agency_id
+            ? await externalDataService
+                .calculateAppAchievement(target.agency_id, target.target_months, target.target_year)
+                .catch(() => 0)
+            : await calculateAchievement(
+                target.customer_name,
+                target.target_months,
+                target.target_year
+              );
           return {
             ...target,
             achievement
@@ -352,6 +353,6 @@ export const useExternalTargetsWithAchievements = (userName?: string) => {
     isLoading: targetsLoading || isCalculating,
     error: targetsError,
     refetch,
-    isAvailable: externalDataService.isAvailable()
+    isAvailable: true // targets come from this app
   };
 };
